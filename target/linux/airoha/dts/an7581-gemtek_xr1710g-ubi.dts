@@ -85,3 +85,11 @@
 	function-enumerator = <4>;
 	active-low;
 };
+
+&en7581_pinctrl {
+	gpio-ranges = <&en7581_pinctrl 0 13 47>;
+};
+
+&afe {
+	status = "disabled";
+};

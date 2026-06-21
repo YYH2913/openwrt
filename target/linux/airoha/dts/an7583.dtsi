@@ -738,6 +738,7 @@
 
 		pon_pcs: pcs@1fa08000 {
 			compatible = "airoha,an7583-pcs-pon";
+			#pcs-cells = <0>;
 			reg = <0x0 0x1fa08000 0x0 0x1000>,
 			      <0x0 0x1fa80000 0x0 0x60>,
 			      <0x0 0x1fa80a00 0x0 0x164>,
@@ -756,12 +757,11 @@
 			reset-names = "mac", "phy", "xfi";
 
 			airoha,scu = <&scuclk>;
-
-			#pcs-cells = <0>;
 		};
 
 		eth_pcs: pcs@1fa09000 {
 			compatible = "airoha,an7583-pcs-eth";
+			#pcs-cells = <0>;
 			reg = <0x0 0x1fa09000 0x0 0x1000>,
 			      <0x0 0x1fa70000 0x0 0x60>,
 			      <0x0 0x1fa70a00 0x0 0x164>,
@@ -779,8 +779,6 @@
 			reset-names = "mac", "phy";
 
 			airoha,scu = <&scuclk>;
-
-			#pcs-cells = <0>;
 		};
 
 		pcie1_phy: phy@1fa5f000 {
