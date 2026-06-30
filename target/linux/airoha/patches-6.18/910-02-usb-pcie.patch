@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Bianconi <lorenzo@kernel.org>
+Date: Mon, 27 Oct 2025 11:36:16 +0100
+Subject: [PATCH] airoha: enable second lane
+
+Clear the USB2/PCIe mux alongside the two XSI selectors before resetting
+the host bridge. Use the mask provided by the SCU SerDes driver.
+
+Signed-off-by: Lorenzo Bianconi <lorenzo@kernel.org>
+---
+ drivers/clk/clk-en7523.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/clk-en7523.c b/drivers/clk/clk-en7523.c
+index a092801179..4eed6cef72 100644
+--- a/drivers/clk/clk-en7523.c
++++ b/drivers/clk/clk-en7523.c
+@@ -1631,7 +1631,8 @@ static int en7581_clk_hw_init(struct platform_device *pdev,
+ 		return ret;
+ 
+ 	val = readl(base + REG_NP_SCU_SSTR);
+-	val &= ~(REG_PCIE_XSI0_SEL_MASK | REG_PCIE_XSI1_SEL_MASK);
++	val &= ~(REG_PCIE_XSI0_SEL_MASK | REG_PCIE_XSI1_SEL_MASK |
++		 REG_USB_PCIE_SEL_MASK);
+ 	writel(val, base + REG_NP_SCU_SSTR);
+ 	val = readl(base + REG_NP_SCU_PCIC);
+ 	writel(val | 3, base + REG_NP_SCU_PCIC);
