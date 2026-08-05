@@ -90,6 +90,16 @@
 	gpio-ranges = <&en7581_pinctrl 0 13 47>;
 };
 
+&pcie0 {
+	max-link-speed = <3>;
+};
+
+&pcie2 {
+	max-link-speed = <2>;
+	airoha,wait-for-pcie0-perst;
+	airoha,scu = <&scuclk>;
+};
+
 &afe {
 	status = "disabled";
 };

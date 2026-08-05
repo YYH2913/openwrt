@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Mon, 13 Jul 2026 10:10:00 +0800
+Subject: [PATCH] phy: airoha: initialize USB2 SerDes for PCIe
+
+With the upstream AN7581 driver the PCIe host sets the outer PHY mode
+before initialization. Pass it to the SCU SerDes provider before calibration
+and keep the USB-only SSC and power sequences on the USB path.
+
+The EN7581 PCIe2 controller reuses the USB2 USB3 SerDes. The USB PHY
+driver selects the PCIe mux but skips PHY initialization and power
+transitions in PCIe mode, leaving the link stuck in receiver lock.
+
+Mirror the PCIe2 PHY sequence from the vendor SDK. The four analog
+settings are shared with USB3 initialization, while PCIe uses distinct
+GPIO control values for power-on and power-off.
+
+Assisted-by: Codex:GPT-5.6-sol
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Assisted-by: Codex:GPT-6.2-astra
+---
+ drivers/phy/airoha/phy-an7581-usb.c | 44 +++++++++++++++++++----------
+ 1 file changed, 29 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/phy/airoha/phy-an7581-usb.c b/drivers/phy/airoha/phy-an7581-usb.c
+index 92c5e5c2fb..7c72e3caef 100644
+--- a/drivers/phy/airoha/phy-an7581-usb.c
++++ b/drivers/phy/airoha/phy-an7581-usb.c
+@@ -242,7 +242,7 @@ static void an7581_usb_phy_u2_init(struct an7581_usb_phy_priv *priv)
+  * USB 3.0 mode can only work if USB serdes is correctly set.
+  * This is validated in xLate function.
+  */
+-static void an7581_usb_phy_u3_init(struct an7581_usb_phy_priv *priv)
++static void an7581_usb_phy_u3_init(struct an7581_usb_phy_priv *priv, bool pcie)
+ {
+ 	regmap_update_bits(priv->regmap, AIROHA_USB_PHY_U3_PHYA_REG8,
+ 			   AIROHA_USB_PHY_SSUSB_CDR_RST_DLY,
+@@ -259,6 +259,9 @@ static void an7581_usb_phy_u3_init(struct an7581_usb_phy_priv *priv)
+ 	regmap_set_bits(priv->regmap, AIROHA_USB_PHY_U3_PHYA_REG1,
+ 			FIELD_PREP(AIROHA_USB_PHY_SSUSB_XTAL_TOP_RESERVE, 0x600));
+ 
++	if (pcie)
++		return;
++
+ 	regmap_update_bits(priv->regmap, AIROHA_USB_PHY_U3_PHYA_DA_REG19,
+ 			   AIROHA_USB_PHY_SSUSB_PLL_SSC_DELTA1_U3,
+ 			   FIELD_PREP(AIROHA_USB_PHY_SSUSB_PLL_SSC_DELTA1_U3, 0x43));
+@@ -268,6 +271,7 @@ static int an7581_usb_phy_init(struct phy *phy)
+ {
+ 	struct an7581_usb_phy_instance *instance = phy_get_drvdata(phy);
+ 	struct an7581_usb_phy_priv *priv = dev_get_drvdata(phy->dev.parent);
++	bool pcie = phy_get_mode(phy) == PHY_MODE_PCIE;
+ 	int ret;
+ 
+ 	switch (instance->type) {
+@@ -275,11 +279,12 @@ static int an7581_usb_phy_init(struct phy *phy)
+ 		an7581_usb_phy_u2_init(priv);
+ 		break;
+ 	case PHY_TYPE_USB3:
+-		ret = phy_set_mode(priv->serdes_phy, PHY_MODE_USB_DEVICE_SS);
++		ret = phy_set_mode(priv->serdes_phy, pcie ? PHY_MODE_PCIE :
++				   PHY_MODE_USB_DEVICE_SS);
+ 		if (ret)
+ 			return ret;
+ 
+-		an7581_usb_phy_u3_init(priv);
++		an7581_usb_phy_u3_init(priv, pcie);
+ 		break;
+ 	default:
+ 		return -EINVAL;
+@@ -298,13 +303,17 @@ static int an7581_usb_phy_u2_power_on(struct an7581_usb_phy_priv *priv)
+ 	return 0;
+ }
+ 
+-static int an7581_usb_phy_u3_power_on(struct an7581_usb_phy_priv *priv)
++static int an7581_usb_phy_u3_power_on(struct an7581_usb_phy_priv *priv, bool pcie)
+ {
+-	regmap_clear_bits(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
+-			  AIROHA_USB_PHY_SSUSB_IP_SW_RST |
+-			  AIROHA_USB_PHY_MCU_BUS_CK_GATE_EN |
+-			  AIROHA_USB_PHY_FORCE_SSUSB_IP_SW_RST |
+-			  AIROHA_USB_PHY_SSUSB_SW_RST);
++	if (pcie)
++		regmap_write(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
++			     AIROHA_USB_PHY_MCU_BUS_CK_GATE_EN);
++	else
++		regmap_clear_bits(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
++				  AIROHA_USB_PHY_SSUSB_IP_SW_RST |
++				  AIROHA_USB_PHY_MCU_BUS_CK_GATE_EN |
++				  AIROHA_USB_PHY_FORCE_SSUSB_IP_SW_RST |
++				  AIROHA_USB_PHY_SSUSB_SW_RST);
+ 
+ 	usleep_range(1000, 1500);
+ 
+@@ -321,7 +330,7 @@ static int an7581_usb_phy_power_on(struct phy *phy)
+ 		an7581_usb_phy_u2_power_on(priv);
+ 		break;
+ 	case PHY_TYPE_USB3:
+-		an7581_usb_phy_u3_power_on(priv);
++		an7581_usb_phy_u3_power_on(priv, phy_get_mode(phy) == PHY_MODE_PCIE);
+ 		break;
+ 	default:
+ 		return -EINVAL;
+@@ -340,11 +349,16 @@ static int an7581_usb_phy_u2_power_off(struct an7581_usb_phy_priv *priv)
+ 	return 0;
+ }
+ 
+-static int an7581_usb_phy_u3_power_off(struct an7581_usb_phy_priv *priv)
++static int an7581_usb_phy_u3_power_off(struct an7581_usb_phy_priv *priv, bool pcie)
+ {
+-	regmap_set_bits(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
+-			AIROHA_USB_PHY_SSUSB_IP_SW_RST |
+-			AIROHA_USB_PHY_FORCE_SSUSB_IP_SW_RST);
++	if (pcie)
++		regmap_write(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
++			     AIROHA_USB_PHY_SSUSB_IP_SW_RST |
++			     AIROHA_USB_PHY_MCU_BUS_CK_GATE_EN);
++	else
++		regmap_set_bits(priv->regmap, AIROHA_USB_PHY_GPIO_CTLD,
++				AIROHA_USB_PHY_SSUSB_IP_SW_RST |
++				AIROHA_USB_PHY_FORCE_SSUSB_IP_SW_RST);
+ 
+ 	usleep_range(1000, 1500);
+ 
+@@ -361,7 +375,7 @@ static int an7581_usb_phy_power_off(struct phy *phy)
+ 		an7581_usb_phy_u2_power_off(priv);
+ 		break;
+ 	case PHY_TYPE_USB3:
+-		an7581_usb_phy_u3_power_off(priv);
++		an7581_usb_phy_u3_power_off(priv, phy_get_mode(phy) == PHY_MODE_PCIE);
+ 		break;
+ 	default:
+ 		return -EINVAL;
