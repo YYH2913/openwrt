@@ -1,15 +1,19 @@
-xr1710g_netdev_names() {
-	local dir node netdev name
+an7581_netdev_names() {
+	local board dir node netdev name
 
-	[ "$(board_name)" = "gemtek,xr1710g-ubi" ] || return 0
+	board="$(board_name)"
+	case "$board" in
+	gemtek,xr1710g-ubi|quantum,q1000k-ubi) ;;
+	*) return 0 ;;
+	esac
 
 	# Match GDM hardware nodes, not probe-order-dependent ethN names.
 	# The DSA ports already use their PR26296 labels (lan3 and lan4).
 	for dir in /sys/class/net/*; do
 		node="$(readlink -f "$dir/of_node")" || continue
-		case "$node" in
-		*/ethernet@1fb50000/ethernet@2) name=wan ;;
-		*/ethernet@1fb50000/ethernet@4) name=lan2 ;;
+		case "$board:$node" in
+		gemtek,xr1710g-ubi:*/ethernet@1fb50000/ethernet@2) name=wan ;;
+		*:*/ethernet@1fb50000/ethernet@4) name=lan2 ;;
 		*) continue ;;
 		esac
 
@@ -19,4 +23,4 @@ xr1710g_netdev_names() {
 	done
 }
 
-boot_hook_add preinit_main xr1710g_netdev_names
+boot_hook_add preinit_main an7581_netdev_names

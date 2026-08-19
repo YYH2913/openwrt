@@ -225,8 +225,6 @@
 	managed = "in-band-status";
 	phy-handle = <&phy8>;
 	phy-mode = "usxgmii";
-
-	openwrt,netdev-name = "lan2";
 };
 
 &switch {
