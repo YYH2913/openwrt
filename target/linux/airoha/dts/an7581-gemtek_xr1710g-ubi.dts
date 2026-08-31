@@ -103,3 +103,11 @@
 &afe {
 	status = "disabled";
 };
+
+&phy5 {
+	realtek,patch-rtk-serdes;
+};
+
+&phy8 {
+	realtek,patch-rtk-serdes;
+};
