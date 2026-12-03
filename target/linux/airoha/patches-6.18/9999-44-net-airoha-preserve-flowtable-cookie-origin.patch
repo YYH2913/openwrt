@@ -1,0 +1,154 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] net: airoha: keep TC flower cookies opaque
+
+Register distinct callbacks for TC blocks and netfilter flowtables.
+Only a flowtable callback can supply a tuple to SOE.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Assisted-by: Codex:GPT-6.2-astra
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -4095,8 +4095,8 @@ static int airoha_dev_tc_matchall(struct
+ 	}
+ }
+ 
+-static int airoha_dev_setup_tc_block_cb(enum tc_setup_type type,
+-					void *type_data, void *cb_priv)
++static int airoha_dev_setup_tc_cb(enum tc_setup_type type, void *type_data,
++				  void *cb_priv, bool flowtable)
+ {
+ 	struct net_device *netdev = cb_priv;
+ 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
+@@ -4107,7 +4107,7 @@ static int airoha_dev_setup_tc_block_cb(
+ 
+ 	switch (type) {
+ 	case TC_SETUP_CLSFLOWER:
+-		return airoha_ppe_setup_tc_block_cb(&eth->ppe->dev, type_data);
++		return airoha_ppe_setup_tc_block_cb(&eth->ppe->dev, type_data, flowtable);
+ 	case TC_SETUP_CLSMATCHALL:
+ 		return airoha_dev_tc_matchall(netdev, type_data);
+ 	default:
+@@ -4115,10 +4115,19 @@ static int airoha_dev_setup_tc_block_cb(
+ 	}
+ }
+ 
++static int airoha_dev_setup_tc_block_cb(enum tc_setup_type type, void *data, void *priv)
++{
++	return airoha_dev_setup_tc_cb(type, data, priv, false);
++}
++
++static int airoha_dev_setup_ft_cb(enum tc_setup_type type, void *data, void *priv)
++{
++	return airoha_dev_setup_tc_cb(type, data, priv, true);
++}
++
+ static int airoha_dev_setup_tc_block(struct net_device *dev,
+-				     struct flow_block_offload *f)
++				     struct flow_block_offload *f, flow_setup_cb_t *cb)
+ {
+-	flow_setup_cb_t *cb = airoha_dev_setup_tc_block_cb;
+ 	static LIST_HEAD(block_cb_list);
+ 	struct flow_block_cb *block_cb;
+ 
+@@ -4355,8 +4364,9 @@ static int airoha_dev_tc_setup(struct ne
+ 	case TC_SETUP_QDISC_HTB:
+ 		return airoha_tc_setup_qdisc_htb(dev, type_data);
+ 	case TC_SETUP_BLOCK:
++		return airoha_dev_setup_tc_block(dev, type_data, airoha_dev_setup_tc_block_cb);
+ 	case TC_SETUP_FT:
+-		return airoha_dev_setup_tc_block(dev, type_data);
++		return airoha_dev_setup_tc_block(dev, type_data, airoha_dev_setup_ft_cb);
+ 	default:
+ 		return -EOPNOTSUPP;
+ 	}
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -834,7 +834,8 @@ void airoha_ppe_set_cpu_port(struct airo
+ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
+ void airoha_ppe_check_rx(struct airoha_ppe *ppe, struct sk_buff *skb,
+ 			 struct net_device *indev, u16 hash, bool rx_wlan);
+-int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
++int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data,
++				 bool flowtable);
+ int airoha_ppe_init(struct airoha_eth *eth);
+ void airoha_ppe_deinit(struct airoha_eth *eth);
+ void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2110,9 +2110,9 @@ static int airoha_ppe_entry_idle_time(st
+ }
+ 
+ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+-					   struct flow_cls_offload *f)
++					   struct flow_cls_offload *f, bool flowtable)
+ {
+-	const struct flow_offload_tuple *tuple = (const void *)f->cookie;
++	const struct flow_offload_tuple *tuple = flowtable ? (const void *)f->cookie : NULL;
+ 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
+ 	struct airoha_flow_table_entry *e;
+ 	struct airoha_flow_data data = {};
+@@ -2420,11 +2420,11 @@ static int airoha_ppe_flow_offload_stats
+ }
+ 
+ static int airoha_ppe_flow_offload_cmd(struct airoha_eth *eth,
+-				       struct flow_cls_offload *f)
++				       struct flow_cls_offload *f, bool flowtable)
+ {
+ 	switch (f->command) {
+ 	case FLOW_CLS_REPLACE:
+-		return airoha_ppe_flow_offload_replace(eth, f);
++		return airoha_ppe_flow_offload_replace(eth, f, flowtable);
+ 	case FLOW_CLS_DESTROY:
+ 		return airoha_ppe_flow_offload_destroy(eth, f);
+ 	case FLOW_CLS_STATS:
+@@ -2595,7 +2595,8 @@ error_npu_put:
+ 	return err;
+ }
+ 
+-int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data)
++int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data,
++				 bool flowtable)
+ {
+ 	struct airoha_ppe *ppe = dev->priv;
+ 	struct airoha_eth *eth = ppe->eth;
+@@ -2613,7 +2614,7 @@ int airoha_ppe_setup_tc_block_cb(struct
+ 	if (!eth->npu)
+ 		err = airoha_ppe_offload_setup(eth);
+ 	if (!err)
+-		err = airoha_ppe_flow_offload_cmd(eth, type_data);
++		err = airoha_ppe_flow_offload_cmd(eth, type_data, flowtable);
+ 
+ 	mutex_unlock(&flow_offload_mutex);
+ 
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -24,7 +24,7 @@ enum {
+ struct airoha_ppe_dev {
+ 	struct {
+ 		int (*setup_tc_block_cb)(struct airoha_ppe_dev *dev,
+-					 void *type_data);
++					 void *type_data, bool flowtable);
+ 		void (*check_skb)(struct airoha_ppe_dev *dev,
+ 				  struct sk_buff *skb, u16 hash,
+ 				  bool rx_wlan);
+@@ -38,9 +38,9 @@ struct airoha_ppe_dev *airoha_ppe_get_de
+ void airoha_ppe_put_dev(struct airoha_ppe_dev *dev);
+ 
+ static inline int airoha_ppe_dev_setup_tc_block_cb(struct airoha_ppe_dev *dev,
+-						   void *type_data)
++						   void *type_data, bool flowtable)
+ {
+-	return dev->ops.setup_tc_block_cb(dev, type_data);
++	return dev->ops.setup_tc_block_cb(dev, type_data, flowtable);
+ }
+ 
+ static inline void airoha_ppe_dev_check_skb(struct airoha_ppe_dev *dev,
+@@ -60,7 +60,7 @@ static inline void airoha_ppe_put_dev(st
+ }
+ 
+ static inline int airoha_ppe_dev_setup_tc_block_cb(struct airoha_ppe_dev *dev,
+-						   void *type_data)
++						   void *type_data, bool flowtable)
+ {
+ 	return -EOPNOTSUPP;
+ }
