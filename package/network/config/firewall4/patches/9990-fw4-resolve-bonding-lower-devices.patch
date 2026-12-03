@@ -1,6 +1,10 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jihong Min <hurryman2212@gmail.com>
 Date: Sun, 17 May 2026 20:15:00 +0900
 Subject: [PATCH] fw4: resolve bonding lower devices for flowtable offload
+
+Use the same recursive resolution as bridge and VLAN members so that
+wireless ports reached through a bond inherit the WDS prefix policy.
 
 fw4 resolves bridge and VLAN lower devices before creating the flowtable
 device set. Treat bonding devices the same way, otherwise a bridge member
@@ -9,25 +13,25 @@ prevents per-port offload drivers from seeing the real physical devices.
 
 Assisted-by: Codex:gpt-5.5
 Signed-off-by: Jihong Min <hurryman2212@gmail.com>
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Assisted-by: Codex:GPT-6.2-astra
 ---
+ root/usr/share/ucode/fw4.uc | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
+index c1ab2f5de0..4e892b2409 100644
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
-@@ -439,7 +439,18 @@ function resolve_lower_devices(devstatus
+@@ -481,7 +481,11 @@ function resolve_lower_devices(devstatus, devname, use_prefix) {
+ 		let devtype = devstatus[devname]?.devtype ??
+ 			match(fs.readfile(`/sys/class/net/${devname}/uevent`), /DEVTYPE=([^\n]+)/)?.[1];
  
- 			break;
- 
++		if (fs.access(`/sys/class/net/${devname}/bonding`))
++			devtype = 'bonding';
++
+ 		switch (devtype) {
 +		case 'bonding':
- 		default:
-+			if (fs.access(`/sys/class/net/${devname}/bonding`)) {
-+				let e;
-+
-+				while ((e = dir.read()) != null)
-+					if (index(e, "lower_") === 0)
-+						push(devs, ...resolve_lower_devices(devstatus, substr(e, 6)));
-+
-+				break;
-+			}
-+
- 			push(devs, devname);
- 
- 			break;
+ 		case 'vlan':
+ 		case 'bridge':
+ 			let e;
