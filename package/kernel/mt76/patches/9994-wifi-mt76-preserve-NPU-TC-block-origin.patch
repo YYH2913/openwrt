@@ -1,0 +1,60 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: preserve NPU flowtable callback origin
+
+Keep the Airoha NPU callback origin across block bind and unbind so the
+PPE can distinguish flowtable tuples from classifier cookies.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Assisted-by: Codex:GPT-6.2-astra
+--- a/npu.c
++++ b/npu.c
+@@ -504,8 +504,8 @@ void mt76_npu_rx_queues_deinit(struct mt
+ }
+ EXPORT_SYMBOL_GPL(mt76_npu_rx_queues_deinit);
+ 
+-static int mt76_npu_setup_tc_block_cb(enum tc_setup_type type,
+-				      void *type_data, void *cb_priv)
++static int mt76_npu_setup_tc_cb(enum tc_setup_type type, void *type_data,
++				void *cb_priv, bool flowtable)
+ {
+ 	struct mt76_phy *phy = cb_priv;
+ 
+@@ -516,14 +516,22 @@ static int mt76_npu_setup_tc_block_cb(en
+ 		return -EOPNOTSUPP;
+ 
+ 	return airoha_ppe_dev_setup_tc_block_cb(phy->dev->mmio.ppe_dev,
+-						type_data);
++						type_data, flowtable);
+ }
+ 
+-static int mt76_npu_setup_tc_block(struct mt76_phy *phy,
+-				   struct net_device *dev,
+-				   struct flow_block_offload *f)
++static int mt76_npu_setup_tc_block_cb(enum tc_setup_type type, void *data, void *priv)
++{
++	return mt76_npu_setup_tc_cb(type, data, priv, false);
++}
++
++static int mt76_npu_setup_ft_cb(enum tc_setup_type type, void *data, void *priv)
++{
++	return mt76_npu_setup_tc_cb(type, data, priv, true);
++}
++
++static int mt76_npu_setup_tc_block(struct mt76_phy *phy, struct net_device *dev,
++				   struct flow_block_offload *f, flow_setup_cb_t *cb)
+ {
+-	flow_setup_cb_t *cb = mt76_npu_setup_tc_block_cb;
+ 	static LIST_HEAD(block_cb_list);
+ 	struct flow_block_cb *block_cb;
+ 
+@@ -579,8 +587,9 @@ int mt76_npu_net_setup_tc(struct ieee802
+ 
+ 	switch (type) {
+ 	case TC_SETUP_BLOCK:
++		return mt76_npu_setup_tc_block(phy, dev, type_data, mt76_npu_setup_tc_block_cb);
+ 	case TC_SETUP_FT:
+-		return mt76_npu_setup_tc_block(phy, dev, type_data);
++		return mt76_npu_setup_tc_block(phy, dev, type_data, mt76_npu_setup_ft_cb);
+ 	default:
+ 		return -EOPNOTSUPP;
+ 	}
