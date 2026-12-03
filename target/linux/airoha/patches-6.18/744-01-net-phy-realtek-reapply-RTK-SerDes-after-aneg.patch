@@ -11,10 +11,8 @@ the follow-up patch.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-5.6-sol
-Index: linux-6.18.44/drivers/net/phy/realtek/phy_patch_rtl826x.c
-===================================================================
---- linux-6.18.44.orig/drivers/net/phy/realtek/phy_patch_rtl826x.c
-+++ linux-6.18.44/drivers/net/phy/realtek/phy_patch_rtl826x.c
+--- a/drivers/net/phy/realtek/phy_patch_rtl826x.c
++++ b/drivers/net/phy/realtek/phy_patch_rtl826x.c
 @@ -117,6 +117,36 @@ static int rtl826x_phy_patch_sds_modify(
  	return rtl826x_phy_patch_sds_set(phydev, sds_page, sds_reg, (ret & ~mask) | data);
  }
@@ -52,21 +50,17 @@ Index: linux-6.18.44/drivers/net/phy/realtek/phy_patch_rtl826x.c
  static int rtl826x_phy_patch_op(struct phy_device *phydev, const struct rtlgen_hwpatch *patch)
  {
  	u32 mask = GENMASK(patch->msb, patch->lsb);
-Index: linux-6.18.44/drivers/net/phy/realtek/phy_patch_rtl826x.h
-===================================================================
---- linux-6.18.44.orig/drivers/net/phy/realtek/phy_patch_rtl826x.h
-+++ linux-6.18.44/drivers/net/phy/realtek/phy_patch_rtl826x.h
-@@ -7,5 +7,6 @@
+--- a/drivers/net/phy/realtek/phy_patch_rtl826x.h
++++ b/drivers/net/phy/realtek/phy_patch_rtl826x.h
+@@ -11,5 +11,6 @@ int rtl826x_phy_patch_sds_set(struct phy
  
  int rtl8261n_phy_patch_db_init(struct phy_device *phydev);
  int rtl8264b_phy_patch_db_init(struct phy_device *phydev);
 +int rtl826x_phy_patch_rtk_serdes(struct phy_device *phydev);
  
  #endif
-Index: linux-6.18.44/drivers/net/phy/realtek/realtek.h
-===================================================================
---- linux-6.18.44.orig/drivers/net/phy/realtek/realtek.h
-+++ linux-6.18.44/drivers/net/phy/realtek/realtek.h
+--- a/drivers/net/phy/realtek/realtek.h
++++ b/drivers/net/phy/realtek/realtek.h
 @@ -10,6 +10,7 @@
  
  struct rtl826x_priv {
@@ -74,12 +68,10 @@ Index: linux-6.18.44/drivers/net/phy/realtek/realtek.h
 +	bool rtk_serdes_replayed:1;
  	bool enable_pma_low_power:1;
  	bool patch_rtk_serdes:1;
- };
-Index: linux-6.18.44/drivers/net/phy/realtek/realtek_main.c
-===================================================================
---- linux-6.18.44.orig/drivers/net/phy/realtek/realtek_main.c
-+++ linux-6.18.44/drivers/net/phy/realtek/realtek_main.c
-@@ -2528,11 +2528,14 @@ static int rtl825xb_get_features(struct
+ 	struct phy_device *phydev;
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -3510,11 +3510,14 @@ static int rtl825xb_get_features(struct
  
  static int rtl826x_config_aneg(struct phy_device *phydev)
  {
@@ -94,7 +86,7 @@ Index: linux-6.18.44/drivers/net/phy/realtek/realtek_main.c
  	if (phydev->autoneg == AUTONEG_DISABLE)
  		return genphy_c45_pma_setup_forced(phydev);
  
-@@ -2564,6 +2567,8 @@ static int rtl826x_config_aneg(struct ph
+@@ -3546,6 +3549,8 @@ static int rtl826x_config_aneg(struct ph
  
  static int rtl826x_read_status(struct phy_device *phydev)
  {
@@ -103,7 +95,7 @@ Index: linux-6.18.44/drivers/net/phy/realtek/realtek_main.c
  	int status;
  	int ret;
  
-@@ -2594,7 +2599,32 @@ static int rtl826x_read_status(struct ph
+@@ -3576,7 +3581,32 @@ static int rtl826x_read_status(struct ph
  			return ret;
  	}
  

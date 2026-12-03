@@ -25,11 +25,9 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  mt7996/npu.c    |  30 ++++++++---
  3 files changed, 132 insertions(+), 45 deletions(-)
 
-diff --git a/mt7996/mac.c b/mt7996/mac.c
-index f47f028..af29504 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2180,6 +2180,8 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+@@ -2199,6 +2199,8 @@ mt7996_mac_restart(struct mt7996_dev *de
  
  	/* disable all tx/rx napi */
  	mt76_worker_disable(&dev->mt76.tx_worker);
@@ -38,7 +36,7 @@ index f47f028..af29504 100644
  	mt76_for_each_q_rx(mdev, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
-@@ -2190,12 +2192,16 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+@@ -2209,12 +2211,16 @@ mt7996_mac_restart(struct mt7996_dev *de
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
@@ -55,7 +53,7 @@ index f47f028..af29504 100644
  	mt76_for_each_q_rx(mdev, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
-@@ -2203,11 +2209,11 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+@@ -2222,11 +2228,11 @@ mt7996_mac_restart(struct mt7996_dev *de
  
  		if (mdev->q_rx[i].ndesc) {
  			napi_enable(&dev->mt76.napi[i]);
@@ -70,7 +68,7 @@ index f47f028..af29504 100644
  	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
  	clear_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
  
-@@ -2266,6 +2272,10 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+@@ -2285,6 +2291,10 @@ mt7996_mac_restart(struct mt7996_dev *de
  	if (ret)
  		goto out;
  
@@ -81,7 +79,7 @@ index f47f028..af29504 100644
  	mt7996_for_each_phy(dev, phy) {
  		if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
  			continue;
-@@ -2277,13 +2287,36 @@ mt7996_mac_restart(struct mt7996_dev *dev)
+@@ -2296,13 +2306,36 @@ mt7996_mac_restart(struct mt7996_dev *de
  
  out:
  	/* reset done */
@@ -123,7 +121,7 @@ index f47f028..af29504 100644
  
  	mt76_worker_enable(&dev->mt76.tx_worker);
  	return ret;
-@@ -2322,13 +2355,13 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
+@@ -2341,13 +2374,13 @@ mt7996_mac_reset_vif_iter(void *data, u8
  	rcu_read_unlock();
  }
  
@@ -139,7 +137,7 @@ index f47f028..af29504 100644
  
  	dev->recovery.hw_full_reset = true;
  
-@@ -2345,12 +2378,16 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+@@ -2364,12 +2397,16 @@ mt7996_mac_full_reset(struct mt7996_dev
  
  	mutex_lock(&dev->mt76.mutex);
  	for (i = 0; i < 10; i++) {
@@ -157,9 +155,9 @@ index f47f028..af29504 100644
 +		return ret;
 +	}
  
- 	mt7996_for_each_phy(dev, phy)
+ 	mt7996_for_each_phy(dev, phy) {
  		phy->omac_mask = 0;
-@@ -2388,6 +2425,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
+@@ -2409,6 +2446,8 @@ mt7996_mac_full_reset(struct mt7996_dev
  	ieee80211_wake_queues(mt76_hw(dev));
  
  	ieee80211_restart_hw(mt76_hw(dev));
@@ -168,7 +166,7 @@ index f47f028..af29504 100644
  }
  
  void mt7996_mac_reset_work(struct work_struct *work)
-@@ -2395,7 +2434,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2416,7 +2455,7 @@ void mt7996_mac_reset_work(struct work_s
  	struct ieee80211_hw *hw;
  	struct mt7996_dev *dev;
  	struct mt7996_phy *phy;
@@ -177,7 +175,7 @@ index f47f028..af29504 100644
  
  	dev = container_of(work, struct mt7996_dev, reset_work);
  	if (READ_ONCE(dev->removing))
-@@ -2413,7 +2452,11 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2434,7 +2473,11 @@ void mt7996_mac_reset_work(struct work_s
  		else
  			dev->recovery.wm_reset_count++;
  
@@ -190,7 +188,7 @@ index f47f028..af29504 100644
  
  		/* enable mcu irq */
  		mt7996_irq_enable(dev, MT_INT_MCU_CMD);
-@@ -2422,8 +2465,6 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2443,8 +2486,6 @@ void mt7996_mac_reset_work(struct work_s
  		/* enable WA/WM WDT */
  		mt76_set(dev, MT_WFDMA0_MCU_HOST_INT_ENA, MT_MCU_CMD_WDT_MASK);
  
@@ -199,7 +197,7 @@ index f47f028..af29504 100644
  		return;
  	}
  
-@@ -2439,7 +2480,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2460,7 +2501,8 @@ void mt7996_mac_reset_work(struct work_s
  	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
  		mtk_wed_device_stop(&dev->mt76.mmio.wed);
  
@@ -209,7 +207,7 @@ index f47f028..af29504 100644
  	ieee80211_stop_queues(mt76_hw(dev));
  
  	set_bit(MT76_RESET, &dev->mphy.state);
-@@ -2473,20 +2515,27 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2494,20 +2536,27 @@ void mt7996_mac_reset_work(struct work_s
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
@@ -245,7 +243,7 @@ index f47f028..af29504 100644
  
  	/* enable DMA Rx/Tx and interrupt */
  	mt7996_dma_start(dev, false, false);
-@@ -2511,11 +2560,18 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2532,11 +2581,18 @@ void mt7996_mac_reset_work(struct work_s
  				     MT_INT_TX_RX_DONE_EXT);
  	}
  
@@ -268,7 +266,7 @@ index f47f028..af29504 100644
  
  	mt76_for_each_q_rx(&dev->mt76, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
-@@ -2530,19 +2586,30 @@ void mt7996_mac_reset_work(struct work_struct *work)
+@@ -2551,19 +2607,30 @@ void mt7996_mac_reset_work(struct work_s
  			continue;
  
  		napi_enable(&dev->mt76.napi[i]);
@@ -306,11 +304,9 @@ index f47f028..af29504 100644
  
  	ieee80211_wake_queues(hw);
  	mt7996_update_beacons(dev);
-diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
-index 8bde1e5..be0e4ba 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -1065,11 +1065,17 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev);
+@@ -1077,11 +1077,17 @@ void mt7996_dma_rro_start(struct mt7996_
  
  #ifdef CONFIG_MT7996_NPU
  int __mt7996_npu_hw_init(struct mt7996_dev *dev);
@@ -328,11 +324,9 @@ index 8bde1e5..be0e4ba 100644
  static inline int __mt7996_npu_hw_init(struct mt7996_dev *dev)
  {
  	return 0;
-diff --git a/mt7996/npu.c b/mt7996/npu.c
-index f24d295..b0a89f8 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
-@@ -684,16 +684,16 @@ static int mt7996_npu_hw_stop_once(struct mt7996_dev *dev,
+@@ -684,16 +684,16 @@ static int mt7996_npu_hw_stop_once(struc
  	return err;
  }
  
@@ -352,7 +346,7 @@ index f24d295..b0a89f8 100644
  
  	err = mt7996_npu_hw_stop_once(dev, npu);
  	if (recover && (err == -ETIMEDOUT || err == -EAGAIN)) {
-@@ -701,18 +701,32 @@ static int __mt7996_npu_hw_stop(struct mt7996_dev *dev, bool recover)
+@@ -701,18 +701,32 @@ static int __mt7996_npu_hw_stop(struct m
  		if (!err)
  			err = mt7996_npu_hw_stop_once(dev, npu);
  	}
@@ -390,6 +384,3 @@ index f24d295..b0a89f8 100644
 +
 +	return err;
  }
--- 
-2.43.0
-

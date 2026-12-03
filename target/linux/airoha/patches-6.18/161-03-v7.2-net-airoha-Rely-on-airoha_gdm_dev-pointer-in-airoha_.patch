@@ -36,15 +36,15 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  	val = (addr[0] << 16) | (addr[1] << 8) | addr[2];
  	airoha_fe_wr(eth, reg, val);
  
-@@ -1871,7 +1869,7 @@ static int airoha_dev_init(struct net_de
+@@ -1890,7 +1888,7 @@ static int airoha_dev_init(struct net_de
  	int i;
  
  	/* QDMA0 is used for lan ports while QDMA1 is used for WAN ports */
 -	dev->qdma = &eth->qdma[!airoha_is_lan_gdm_port(port)];
 +	dev->qdma = &eth->qdma[!airoha_is_lan_gdm_dev(dev)];
  	dev->dev->irq = dev->qdma->irq_banks[0].irq;
- 	airoha_set_macaddr(dev, netdev->dev_addr);
  
+ 	airoha_set_macaddr(dev, netdev->dev_addr);
 --- a/drivers/net/ethernet/airoha/airoha_eth.h
 +++ b/drivers/net/ethernet/airoha/airoha_eth.h
 @@ -647,8 +647,10 @@ static inline u16 airoha_qdma_get_txq(st

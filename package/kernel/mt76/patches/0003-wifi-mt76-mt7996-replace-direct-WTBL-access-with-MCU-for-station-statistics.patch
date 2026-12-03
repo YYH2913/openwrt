@@ -142,7 +142,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
 
 --- a/mt76_connac_mcu.h
 +++ b/mt76_connac_mcu.h
-@@ -1450,6 +1450,13 @@
+@@ -1457,6 +1457,13 @@ enum {
  	UNI_OFFLOAD_OFFLOAD_BMC_RPY_DETECT,
  };
  
@@ -158,7 +158,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  	UNI_ALL_STA_TX_STAT,
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -72,118 +72,6 @@
+@@ -72,118 +72,6 @@ u32 mt7996_mac_wtbl_lmac_addr(struct mt7
  	return MT_WTBL_LMAC_OFFS(wcid, dw);
  }
  
@@ -277,7 +277,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  
  /* The HW does not translate the mac header to 802.3 for mesh point */
  static int mt7996_reverse_frag0_hdr_trans(struct sk_buff *skb, u16 hdr_gap)
-@@ -479,7 +367,6 @@
+@@ -486,7 +374,6 @@ mt7996_mac_fill_rx(struct mt7996_dev *de
  		msta_link = container_of(status->wcid, struct mt7996_sta_link,
  					 wcid);
  		msta = msta_link->sta;
@@ -285,7 +285,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  	}
  
  	status->freq = mphy->chandef.chan->center_freq;
-@@ -1391,9 +1278,6 @@
+@@ -1409,9 +1296,6 @@ mt7996_mac_tx_free(struct mt7996_dev *de
  		info = le32_to_cpu(*cur_info);
  		if (info & MT_TXFREE_INFO_PAIR) {
  			struct ieee80211_sta *sta;
@@ -295,7 +295,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  			u16 idx;
  
  			idx = FIELD_GET(MT_TXFREE_INFO_WLAN_ID, info);
-@@ -1407,22 +1291,6 @@
+@@ -1425,22 +1309,6 @@ mt7996_mac_tx_free(struct mt7996_dev *de
  			link_sta = rcu_dereference(sta->link[wcid->link_id]);
  			if (!link_sta)
  				goto next;
@@ -318,7 +318,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  next:
  			/* ver 7 has a new DW with pair = 1, skip it */
  			if (ver == 7 && ((void *)(cur_info + 1) < end) &&
-@@ -1460,8 +1328,6 @@
+@@ -1478,8 +1346,6 @@ next:
  		}
  	}
  
@@ -327,7 +327,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  	if (wake)
  		mt76_set_tx_blocked(&dev->mt76, false);
  
-@@ -1626,7 +1492,6 @@
+@@ -1645,7 +1511,6 @@ out:
  
  static void mt7996_mac_add_txs(struct mt7996_dev *dev, void *data)
  {
@@ -335,7 +335,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  	struct mt76_wcid *wcid;
  	__le32 *txs_data = data;
  	u16 wcidx;
-@@ -1646,12 +1511,6 @@
+@@ -1665,12 +1530,6 @@ static void mt7996_mac_add_txs(struct mt
  
  	mt7996_mac_add_txs_skb(dev, wcid, pid, txs_data);
  
@@ -348,7 +348,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  out:
  	rcu_read_unlock();
  }
-@@ -2993,6 +2852,8 @@
+@@ -3023,6 +2882,8 @@ void mt7996_mac_work(struct work_struct
  		mt7996_mac_update_stats(phy);
  
  		mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_RATE);
@@ -359,7 +359,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  			mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_MSDU_COUNT);
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -696,6 +696,33 @@
+@@ -787,6 +787,33 @@ mt7996_mcu_rx_all_sta_info_event(struct
  			wcid->stats.rx_packets +=
  				le32_to_cpu(res->msdu_cnt[i].rx_msdu_cnt);
  			break;
@@ -393,7 +393,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  		default:
  			break;
  		}
-@@ -5608,6 +5635,112 @@
+@@ -5959,6 +5986,112 @@ int mt7996_mcu_get_all_sta_info(struct m
  				 &req, sizeof(req), false);
  }
  
@@ -508,7 +508,7 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  	struct {
 --- a/mt7996/mcu.h
 +++ b/mt7996/mcu.h
-@@ -255,6 +255,31 @@
+@@ -255,6 +255,31 @@ struct mt7996_mcu_all_sta_info_event {
  			__le32 tx_msdu_cnt;
  			__le32 rx_msdu_cnt;
  		} __packed, msdu_cnt);
@@ -542,15 +542,15 @@ Signed-off-by: Joshua Klinesmith <joshuaklinesmith@gmail.com>
  
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -293,7 +293,6 @@
- 	struct mt7996_sta *sta;
+@@ -294,7 +294,6 @@ struct mt7996_sta_link {
+ 	bool connected;
  
  	struct list_head rc_list;
 -	u32 airtime_ac[8];
  
  	int ack_signal;
  	struct ewma_avg_signal avg_ack_signal;
-@@ -848,6 +847,7 @@
+@@ -906,6 +905,7 @@ int mt7996_mcu_trigger_assert(struct mt7
  void mt7996_mcu_rx_event(struct mt7996_dev *dev, struct sk_buff *skb);
  void mt7996_mcu_exit(struct mt7996_dev *dev);
  int mt7996_mcu_get_all_sta_info(struct mt7996_phy *phy, u16 tag);
