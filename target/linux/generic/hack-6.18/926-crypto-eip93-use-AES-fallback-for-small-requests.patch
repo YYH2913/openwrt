@@ -45,8 +45,8 @@ Signed-off-by: Aviana Cruz <gwencroft@proton.me>
 +
  static int eip93_skcipher_send_req(struct crypto_async_request *async)
  {
- 	struct skcipher_request *req = skcipher_request_cast(async);
-@@ -52,12 +59,21 @@ static int eip93_skcipher_cra_init(struc
+ 	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(async->tfm);
+@@ -58,12 +65,21 @@ static int eip93_skcipher_cra_init(struc
  	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
  	struct eip93_alg_template *tmpl = container_of(tfm->__crt_alg,
  				struct eip93_alg_template, alg.skcipher.base);
@@ -71,16 +71,16 @@ Signed-off-by: Aviana Cruz <gwencroft@proton.me>
  	ctx->eip93 = tmpl->eip93;
  	ctx->type = tmpl->type;
  
-@@ -75,6 +91,8 @@ static void eip93_skcipher_cra_exit(stru
- 	dma_unmap_single(ctx->eip93->dev, ctx->sa_record_base,
- 			 sizeof(*ctx->sa_record), DMA_TO_DEVICE);
+@@ -79,6 +95,8 @@ static void eip93_skcipher_cra_exit(stru
+ 	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(tfm);
+ 
  	kfree(ctx->sa_record);
 +
 +	crypto_free_skcipher(ctx->fallback);
  }
  
  static int eip93_skcipher_setkey(struct crypto_skcipher *ctfm, const u8 *key,
-@@ -117,6 +135,14 @@ static int eip93_skcipher_setkey(struct
+@@ -121,6 +139,14 @@ static int eip93_skcipher_setkey(struct
  
  	if (flags & EIP93_ALG_AES) {
  		struct crypto_aes_ctx aes;
@@ -95,7 +95,7 @@ Signed-off-by: Aviana Cruz <gwencroft@proton.me>
  
  		ctx->blksize = AES_BLOCK_SIZE;
  		ret = aes_expandkey(&aes, key, keylen);
-@@ -162,6 +188,7 @@ static int eip93_skcipher_crypt(struct skcipher_request *req, bool encrypt)
+@@ -143,6 +169,7 @@ static int eip93_skcipher_crypt(struct s
  	struct crypto_async_request *async = &req->base;
  	struct eip93_crypto_ctx *ctx = crypto_tfm_ctx(req->base.tfm);
  	struct crypto_skcipher *skcipher = crypto_skcipher_reqtfm(req);
@@ -103,7 +103,7 @@ Signed-off-by: Aviana Cruz <gwencroft@proton.me>
  	int ret;
  
  	if (!req->cryptlen)
-@@ -176,6 +203,21 @@ static int eip93_skcipher_crypt(struct skcipher_request *req, bool encrypt)
+@@ -157,6 +184,21 @@ static int eip93_skcipher_crypt(struct s
  				crypto_skcipher_blocksize(skcipher)))
  			return -EINVAL;
  
@@ -135,7 +135,7 @@ Signed-off-by: Aviana Cruz <gwencroft@proton.me>
  };
  
  struct eip93_cipher_reqctx {
-@@ -42,6 +43,7 @@ struct eip93_cipher_reqctx {
+@@ -43,6 +44,7 @@ struct eip93_cipher_reqctx {
  	int				dst_nents;
  	struct sa_state			*sa_state_ctr;
  	dma_addr_t			sa_state_ctr_base;

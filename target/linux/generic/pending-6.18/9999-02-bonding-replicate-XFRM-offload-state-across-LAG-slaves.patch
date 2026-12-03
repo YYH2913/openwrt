@@ -541,8 +541,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  	struct net_device *real_dev;
 +	struct bond_ipsec *ipsec;
 +	struct bonding *bond;
- 
--	if (!bond_dev || !xs->xso.real_dev)
++
 +	if (!bond_dev)
 +		return;
 +
@@ -556,7 +555,8 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
 +		return;
 +	}
 +	mutex_unlock(&bond->ipsec_lock);
-+
+ 
+-	if (!bond_dev || !xs->xso.real_dev)
 +	if (!xs->xso.real_dev)
  		return;
  
@@ -906,7 +906,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  #endif /* CONFIG_XFRM_OFFLOAD */
  
  /*------------------------------- Link status -------------------------------*/
-@@ -6055,10 +6807,11 @@ void bond_setup(struct net_device *bond_
+@@ -6080,10 +6832,11 @@ void bond_setup(struct net_device *bond_
  	bond_dev->priv_flags &= ~(IFF_XMIT_DST_RELEASE | IFF_TX_SKB_SHARING);
  
  #ifdef CONFIG_XFRM_OFFLOAD
@@ -921,7 +921,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  	/* don't acquire bond device's netif_tx_lock when transmitting */
 --- a/include/linux/netdevice.h
 +++ b/include/linux/netdevice.h
-@@ -1061,6 +1061,14 @@ struct xfrmdev_ops {
+@@ -1066,6 +1066,14 @@ struct xfrmdev_ops {
  	unsigned long (*xdo_dev_state_lower_handle)(struct net_device *dev,
  						    struct xfrm_state *x,
  						    struct net_device *lower_dev);
@@ -963,7 +963,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  };
  
  /*
-@@ -262,8 +277,9 @@ struct bonding {
+@@ -263,8 +278,9 @@ struct bonding {
  	struct rtnl_link_stats64 bond_stats;
  #ifdef CONFIG_XFRM_OFFLOAD
  	struct list_head ipsec_list;
@@ -974,7 +974,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  #endif /* CONFIG_XFRM_OFFLOAD */
  	struct bpf_prog *xdp_prog;
  };
-@@ -328,6 +344,13 @@ static inline bool bond_mode_can_use_xmi
+@@ -329,6 +345,13 @@ static inline bool bond_mode_can_use_xmi
  		BOND_MODE(bond) == BOND_MODE_ALB);
  }
  
@@ -988,8 +988,8 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  static inline bool bond_mode_uses_xmit_hash(const struct bonding *bond)
  {
  	return (BOND_MODE(bond) == BOND_MODE_8023AD ||
-@@ -714,6 +737,10 @@ int bond_update_slave_arr(struct bonding
- void bond_slave_arr_work_rearm(struct bonding *bond, unsigned long delay);
+@@ -716,6 +739,10 @@ void bond_slave_arr_work_rearm(struct bo
+ void bond_peer_notify_work_rearm(struct bonding *bond, unsigned long delay);
  void bond_work_init_all(struct bonding *bond);
  void bond_work_cancel_all(struct bonding *bond);
 +#if IS_ENABLED(CONFIG_XFRM_OFFLOAD)
@@ -1038,7 +1038,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  #endif
 --- a/net/xfrm/xfrm_state.c
 +++ b/net/xfrm/xfrm_state.c
-@@ -1795,14 +1795,25 @@ static void __xfrm_state_bump_genids(str
+@@ -1800,14 +1800,25 @@ static void __xfrm_state_bump_genids(str
  	}
  }
  
@@ -1065,7 +1065,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  }
  EXPORT_SYMBOL(xfrm_state_insert);
  
-@@ -1903,9 +1914,14 @@ int xfrm_state_add(struct xfrm_state *x)
+@@ -1908,9 +1919,14 @@ int xfrm_state_add(struct xfrm_state *x)
  
  	family = x->props.family;
  
@@ -1080,7 +1080,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  
  	x1 = __xfrm_state_locate(x, use_spi, family);
  	if (x1) {
-@@ -2165,7 +2181,8 @@ struct xfrm_state *xfrm_state_migrate(st
+@@ -2173,7 +2189,8 @@ struct xfrm_state *xfrm_state_migrate(st
  	if (xfrm_addr_equal(&x->id.daddr, &m->new_daddr, m->new_family)) {
  		/* a care is needed when the destination address of the
  		   state is to be updated as it is a part of triplet */
@@ -1090,7 +1090,7 @@ Signed-off-by: Jihong Min <hurryman2212@gmail.com>
  	} else {
  		if (xfrm_state_add(xc) < 0)
  			goto error_add;
-@@ -2193,6 +2210,11 @@ int xfrm_state_update(struct xfrm_state
+@@ -2201,6 +2218,11 @@ int xfrm_state_update(struct xfrm_state
  	to_put = NULL;
  
  	spin_lock_bh(&net->xfrm.xfrm_state_lock);

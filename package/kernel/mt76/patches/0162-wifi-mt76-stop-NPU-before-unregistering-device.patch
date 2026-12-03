@@ -23,9 +23,9 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Origin: other
 Link: https://github.com/openwrt/mt76/commit/647d11bb17e059140aa390c98768baf66714a41f
 Forwarded: not-needed
---- mt76-2026.07.01~59676919.orig/mt7996/init.c
-+++ mt76-2026.07.01~59676919/mt7996/init.c
-@@ -1837,14 +1837,14 @@ void mt7996_unregister_device(struct mt7
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1848,14 +1848,14 @@ void mt7996_unregister_device(struct mt7
  	cancel_work_sync(&dev->wed_rro.work);
  	cancel_work_sync(&dev->reset_work);
  	cancel_work_sync(&dev->rc_work);
@@ -42,9 +42,9 @@ Forwarded: not-needed
 -		dev_warn(dev->mt76.dev, "failed to stop NPU: %d\n", err);
  	mt76_npu_rx_queues_deinit(&dev->mt76);
  	mt7996_wed_rro_free(dev);
- 	mt7996_mcu_exit(dev);
---- mt76-2026.07.01~59676919.orig/mt7996/npu.c
-+++ mt76-2026.07.01~59676919/mt7996/npu.c
+ 	for (i = 0; i < ARRAY_SIZE(dev->mt76.napi); i++) {
+--- a/mt7996/npu.c
++++ b/mt7996/npu.c
 @@ -640,35 +640,48 @@ int mt7996_npu_hw_init(struct mt7996_dev
  	return err;
  }
@@ -130,9 +130,9 @@ Forwarded: not-needed
 +{
 +	return __mt7996_npu_hw_stop(dev, false);
 +}
---- mt76-2026.07.01~59676919.orig/mt7996/mt7996.h
-+++ mt76-2026.07.01~59676919/mt7996/mt7996.h
-@@ -1018,6 +1018,7 @@ void mt7996_dma_rro_start(struct mt7996_
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -1072,6 +1072,7 @@ void mt7996_dma_rro_start(struct mt7996_
  int __mt7996_npu_hw_init(struct mt7996_dev *dev);
  int mt7996_npu_hw_init(struct mt7996_dev *dev);
  int mt7996_npu_hw_stop(struct mt7996_dev *dev);
@@ -140,7 +140,7 @@ Forwarded: not-needed
  int mt7996_npu_rx_queues_init(struct mt7996_dev *dev);
  #else
  static inline int __mt7996_npu_hw_init(struct mt7996_dev *dev)
-@@ -1034,6 +1035,11 @@ static inline int mt7996_npu_hw_stop(str
+@@ -1088,6 +1089,11 @@ static inline int mt7996_npu_hw_stop(str
  {
  	return 0;
  }
