@@ -1,0 +1,288 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: bind NPU rate hits after mac80211 delivery
+
+Carry the NPU descriptor slot through RX conversion. Submit only frames
+mac80211 actually delivered on an AP or AP-VLAN netdev, after its station
+and intra-BSS checks. Revoke station bindings on deauthorization, removal
+and link changes.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Assisted-by: Codex:GPT-6.2-astra
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -1628,11 +1628,35 @@ mt76_check_sta(struct mt76_dev *dev, str
+ 	ieee80211_sta_ps_transition(sta, ps);
+ }
+ 
+-void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+-		      struct napi_struct *napi)
++static void mt76_rx_deliver(struct mt76_dev *dev, struct sk_buff *skb,
++			    struct list_head *list)
+ {
+ 	struct ieee80211_sta *sta;
+ 	struct ieee80211_hw *hw;
++#ifdef CONFIG_MT76_NPU
++	const struct mt76_rx_status *status = (void *)skb->cb;
++	struct list_head *last = list->prev;
++	u16 foe = status->npu_foe;
++#endif
++
++	mt76_rx_convert(dev, skb, &hw, &sta);
++	ieee80211_rx_list(hw, sta, skb, list);
++#ifdef CONFIG_MT76_NPU
++	/* Internal forwards and drops never reach this list. The accepted
++	 * skb already carries its station's actual AP or AP-VLAN netdev.
++	 */
++	if (foe && list->prev != last) {
++		struct sk_buff *rx = list_last_entry(list, struct sk_buff, list);
++
++		if (rx == skb)
++			mt76_npu_check_ppe(dev, rx, foe - 1);
++	}
++#endif
++}
++
++void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
++		      struct napi_struct *napi)
++{
+ 	struct sk_buff *skb, *tmp;
+ 	LIST_HEAD(list);
+ 
+@@ -1646,8 +1670,7 @@ void mt76_rx_complete(struct mt76_dev *d
+ 		}
+ 
+ 		skb_shinfo(skb)->frag_list = NULL;
+-		mt76_rx_convert(dev, skb, &hw, &sta);
+-		ieee80211_rx_list(hw, sta, skb, &list);
++		mt76_rx_deliver(dev, skb, &list);
+ 
+ 		/* subsequent amsdu frames */
+ 		while (nskb) {
+@@ -1655,8 +1678,7 @@ void mt76_rx_complete(struct mt76_dev *d
+ 			nskb = nskb->next;
+ 			skb->next = NULL;
+ 
+-			mt76_rx_convert(dev, skb, &hw, &sta);
+-			ieee80211_rx_list(hw, sta, skb, &list);
++			mt76_rx_deliver(dev, skb, &list);
+ 		}
+ 	}
+ 	spin_unlock(&dev->rx_lock);
+--- a/mt76.h
++++ b/mt76.h
+@@ -760,6 +760,7 @@ struct mt76_rx_status {
+ 	u8 phy_idx:2;
+ 	u8 aggr:1;
+ 	u8 npu_deagg:1;
++	u8 amsdu:1, first_amsdu:1, last_amsdu:1;
+ 	u8 qos_ctl;
+ 	u16 seqno;
+ 
+@@ -779,11 +780,14 @@ struct mt76_rx_status {
+ 		} eht;
+ 	};
+ 
+-	u8 amsdu:1, first_amsdu:1, last_amsdu:1;
+ 	u8 rate_idx;
+ 	u8 nss:5, band:3;
+ 	u8 chains;
+ 	s8 chain_signal[IEEE80211_MAX_CHAINS];
++#ifdef CONFIG_MT76_NPU
++	/* One-based FOE slot retained until mac80211 accepts the frame. */
++	u16 npu_foe;
++#endif
+ };
+ 
+ struct mt76_freq_range_power {
+@@ -1703,8 +1707,9 @@ int mt76_testmode_set_state(struct mt76_
+ int mt76_testmode_alloc_skb(struct mt76_phy *phy, u32 len);
+ 
+ #ifdef CONFIG_MT76_NPU
+-void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
+-			u32 info);
++void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb, u32 info, bool station);
++void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb, u16 hash);
++void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif, const u8 *addr);
+ int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
+ 			 struct sk_buff *skb, struct mt76_queue_buf *buf,
+ 			 void *txwi_ptr);
+@@ -1729,8 +1734,13 @@ int mt76_npu_send_txrx_addr_wait(struct
+ 				 u32 o_status_addr, u32 o_count_addr,
+ 				 unsigned long deadline);
+ #else
+-static inline void mt76_npu_check_ppe(struct mt76_dev *dev,
+-				      struct sk_buff *skb, u32 info)
++static inline void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb,
++				    u32 info, bool station)
++{
++}
++
++static inline void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif,
++				      const u8 *addr)
+ {
+ }
+ 
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -666,9 +666,11 @@ mt7996_mac_fill_rx(struct mt7996_dev *de
+ 		skb_set_mac_header(skb, (unsigned char *)hdr - skb->data);
+ 	} else {
+ 		status->flag |= RX_FLAG_8023;
+-		mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
+-				     *info);
+-		mt76_npu_check_ppe(&dev->mt76, skb, *info);
++		if (mt76_queue_is_npu_rx(&dev->mt76.q_rx[q]))
++			mt76_npu_rx_info(&dev->mt76, skb, *info,
++					 msta && msta->vif && status->wcid->sta);
++		else
++			mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb, *info);
+ 	}
+ 
+ 	if (rxv && !(status->flag & RX_FLAG_8023)) {
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1601,7 +1601,7 @@ mt7996_mac_sta_add(struct mt7996_dev *de
+ 
+ 	msta->deflink_id = IEEE80211_LINK_UNSPECIFIED;
+ 	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
+-	msta->conn_state = CONN_STATE_DISCONNECT;
++	WRITE_ONCE(msta->conn_state, CONN_STATE_DISCONNECT);
+ 	msta->peer_mld_links = 0;
+ 	msta->ba_tx_mask = 0;
+ 	msta->ba_rx_mask = 0;
+@@ -1735,13 +1735,13 @@ mt7996_mac_sta_event(struct mt7996_dev *
+ 
+ 	switch (ev) {
+ 	case MT76_STA_EVENT_ASSOC:
+-		msta->conn_state = CONN_STATE_CONNECT;
++		WRITE_ONCE(msta->conn_state, CONN_STATE_CONNECT);
+ 		break;
+ 	case MT76_STA_EVENT_AUTHORIZE:
+-		msta->conn_state = CONN_STATE_PORT_SECURE;
++		WRITE_ONCE(msta->conn_state, CONN_STATE_PORT_SECURE);
+ 		break;
+ 	case MT76_STA_EVENT_DISASSOC:
+-		msta->conn_state = CONN_STATE_DISCONNECT;
++		WRITE_ONCE(msta->conn_state, CONN_STATE_DISCONNECT);
+ 		msta->peer_mld_links = 0;
+ 		mt7996_mac_sta_clear_connected(dev, msta);
+ 		break;
+@@ -2040,6 +2040,7 @@ mt7996_mac_sta_change_links(struct ieee8
+ 	}
+ 
+ out:
++	mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	return ret;
+@@ -2113,15 +2114,18 @@ mt7996_sta_state(struct ieee80211_hw *hw
+ 		return mt7996_mac_sta_add(dev, vif, sta);
+ 
+ 	if (old_state == IEEE80211_STA_NONE &&
+-	    new_state == IEEE80211_STA_NOTEXIST)
++	    new_state == IEEE80211_STA_NOTEXIST) {
+ 		mt7996_mac_sta_remove(dev, vif, sta);
++		mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
++	}
+ 
+ 	if (old_state == IEEE80211_STA_AUTHORIZED &&
+ 	    new_state == IEEE80211_STA_ASSOC) {
+ 		struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+ 
+ 		mutex_lock(&dev->mt76.mutex);
+-		msta->conn_state = CONN_STATE_CONNECT;
++		WRITE_ONCE(msta->conn_state, CONN_STATE_CONNECT);
++		mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
+ 		mutex_unlock(&dev->mt76.mutex);
+ 
+ 		return 0;
+@@ -3242,6 +3246,9 @@ mt7996_flow_offload_flush(struct ieee802
+ 	struct mtk_wed_device *wed;
+ 	u16 wcid_idx;
+ 
++	if (!key)
++		mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
++
+ 	wed = mt7996_sta_flow_wed(dev, sta, &wcid_idx);
+ 	if (!wed)
+ 		return;
+@@ -3300,6 +3307,11 @@ mt7996_net_fill_forward_path(struct ieee
+ 	struct mt7996_vif_link *link;
+ 	struct mtk_wed_device *wed;
+ 
++	if (mt76_npu_device_active(&dev->mt76) &&
++	    (READ_ONCE(msta->conn_state) != CONN_STATE_PORT_SECURE ||
++	     !ether_addr_equal(ctx->daddr, sta->addr)))
++		return -ENOENT;
++
+ 	link = mt7996_vif_link(dev, vif, msta->deflink_id);
+ 	if (!link)
+ 		return -EIO;
+--- a/npu.c
++++ b/npu.c
+@@ -8,6 +8,7 @@
+ #include <net/flow_offload.h>
+ #include <net/pkt_cls.h>
+ 
++#include <net/netevent.h>
+ #include "mt76.h"
+ #include "dma.h"
+ #include "mt76_connac.h"
+@@ -204,30 +205,42 @@ static struct sk_buff *mt76_npu_dequeue(
+ 	return skb;
+ }
+ 
+-void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
+-			u32 info)
++void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb, u32 info, bool station)
+ {
+-	struct airoha_ppe_dev *ppe_dev;
+-	u16 reason, hash;
++	struct mt76_rx_status *status = (void *)skb->cb;
++	u16 hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
+ 
+ 	if (!mt76_npu_device_active(dev))
+ 		return;
++	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
++	if (station && hash != U16_MAX &&
++	    FIELD_GET(NPU_RX_DMA_CRSN_MASK, info) == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
++		status->npu_foe = hash + 1;
++}
++EXPORT_SYMBOL_GPL(mt76_npu_rx_info);
+ 
+-	rcu_read_lock();
++void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif, const u8 *addr)
++{
++	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
+ 
+-	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
+-	if (!ppe_dev)
+-		goto out;
++	if (mt76_npu_device_active(dev) && wdev && wdev->netdev)
++		netevent_bridge_path_change(wdev->netdev, addr);
++}
++EXPORT_SYMBOL_GPL(mt76_npu_flush_sta);
+ 
+-	hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
+-	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
++void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb, u16 hash)
++{
++	struct wireless_dev *wdev = skb->dev->ieee80211_ptr;
++	struct airoha_ppe_dev *ppe_dev;
++
++	if (!wdev || wdev->netdev != skb->dev ||
++	    (wdev->iftype != NL80211_IFTYPE_AP && wdev->iftype != NL80211_IFTYPE_AP_VLAN))
++		return;
+ 
+-	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
+-	if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
+-		skb_set_mac_header(skb, 0);
++	rcu_read_lock();
++	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
++	if (ppe_dev && mt76_npu_device_active(dev))
+ 		airoha_ppe_dev_check_skb(ppe_dev, skb, hash, true);
+-	}
+-out:
+ 	rcu_read_unlock();
+ }
+ EXPORT_SYMBOL_GPL(mt76_npu_check_ppe);
