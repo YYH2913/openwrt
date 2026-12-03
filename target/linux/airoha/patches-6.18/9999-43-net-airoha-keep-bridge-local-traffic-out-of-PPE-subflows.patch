@@ -1,0 +1,2327 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 02 Dec 2026 19:54:29 -0800
+Subject: [PATCH] net: airoha: validate and track bridge RX subflows
+
+Keep generic bridge TX lookup intact. Validate both ports, the live FDB
+and the wire tuple before binding an untagged RX subflow. Compare cached
+rules with the resolved path. Allow a cache miss only when bridge, TC and
+netfilter policy leave that path unfiltered. Revoke speculative bindings
+before publishing new policy.
+
+Index owners by MAC and device, and collect aged entries in batches.
+Invalidate coherent DRAM slots before rewriting their payload. Reserve
+retiring SRAM slots and suspend SRAM lookup until deferred firmware
+invalidation completes. Quarantine failed SRAM removals and retry a
+serialized table flush after firmware releases its DMA source. Detach
+owners of the wiped slots and drain outstanding requests at teardown.
+
+Classify nft forwards from the recorded physical ports and ingress TCI.
+Keep ingress PCP/DEI in software even on untagged egress. Validate the
+complete Ethernet/VLAN header before offloading either direction.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Assisted-by: Codex:GPT-6.2-astra
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1080,6 +1080,17 @@ static bool airoha_qdma_rx_is_soe(u32 ms
+ }
+ #endif
+ 
++static struct dsa_port *airoha_rx_cpu_port(struct net_device *dev)
++{
++#if IS_ENABLED(CONFIG_NET_DSA)
++	struct dsa_port *dp = READ_ONCE(dev->dsa_ptr);
++
++	if (dp && dp->rcv)
++		return dp;
++#endif
++	return NULL;
++}
++
+ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
+ {
+ 	enum dma_data_direction dir;
+@@ -1104,6 +1115,7 @@ static int airoha_qdma_rx_process(struct
+ 		u32 hash, reason, msg0, msg1, msg2, desc_ctrl;
+ 		struct airoha_gdm_dev *dev = NULL;
+ 		struct net_device *rx_dev = NULL;
++		struct dsa_port *cpu_dp;
+ 		struct net_device *netdev = NULL;
+ #if IS_REACHABLE(CONFIG_NET_AIROHA_SOE)
+ 		/* Scattered SOE completions only tag the first descriptor. */
+@@ -1282,10 +1294,10 @@ static int airoha_qdma_rx_process(struct
+ 		q->rx_drop_chain = false;
+ 		q->rx_frame_descs = 0;
+ 
+-		if (netdev_uses_dsa(netdev)) {
++		cpu_dp = airoha_rx_cpu_port(netdev);
++		if (cpu_dp) {
+ 			struct airoha_gdm_port *port = dev->port;
+ 			u32 sptag = FIELD_GET(QDMA_ETH_RXMSG_SPTAG, msg0);
+-			struct dsa_port *cpu_dp = netdev->dsa_ptr;
+ 
+ 			/* PPE module requires untagged packets to work
+ 			 * properly and it provides DSA port index via the
+@@ -1297,7 +1309,7 @@ static int airoha_qdma_rx_process(struct
+ 				skb_dst_set_noref(q->skb,
+ 						  &port->dsa_meta[sptag]->dst);
+ 
+-			if (cpu_dp && cpu_dp->ds) {
++			if (cpu_dp->ds) {
+ 				struct dsa_port *dp =
+ 					dsa_to_port(cpu_dp->ds, sptag);
+ 
+@@ -1314,8 +1326,9 @@ static int airoha_qdma_rx_process(struct
+ 
+ 		reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);
+ 		if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+-			airoha_ppe_check_skb(&eth->ppe->dev, q->skb, hash,
+-					     false);
++			airoha_ppe_check_rx(eth->ppe, q->skb,
++					    cpu_dp && rx_dev == netdev ? NULL : rx_dev,
++					    hash, false);
+ 
+ 		done++;
+ #if IS_REACHABLE(CONFIG_NET_AIROHA_SOE)
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -8,6 +8,7 @@
+ #define AIROHA_ETH_H
+ 
+ #include <linux/debugfs.h>
++#include <linux/hashtable.h>
+ #include <linux/etherdevice.h>
+ #include <linux/iopoll.h>
+ #include <linux/kernel.h>
+@@ -559,6 +560,9 @@ struct airoha_flow_table_entry {
+ 		struct {
+ 			struct rhash_head l2_node;  /* L2 flow entry */
+ 			struct hlist_head l2_flows; /* PPE L2 subflows list */
++			u64 net_cookie;
++			int ingress_ifindex;
++			int egress_ifindex;
+ 		};
+ 	};
+ 
+@@ -680,6 +684,17 @@ struct airoha_ppe {
+ 	dma_addr_t foe_dma;
+ 
+ 	struct rhashtable l2_flows;
++	struct list_head rx_subflows;
++	struct list_head rx_gc_pending;
++	struct list_head sram_unbind_list;
++	struct work_struct sram_unbind_work;
++	struct delayed_work sram_recover;
++	struct hlist_head rx_subflow_devs[3][64];
++	struct hlist_head rx_subflow_macs[2][256];
++	struct delayed_work rx_gc;
++	struct notifier_block bridge_nb;
++	struct notifier_block netdev_nb;
++	bool stopping;
+ 
+ 	struct hlist_head *foe_flow;
+ 	/* Software slot ownership, protected by ppe_lock. */
+@@ -822,8 +837,8 @@ airoha_qdma_deref(struct airoha_gdm_dev
+ void airoha_ppe_set_xmit_frame_size(struct airoha_gdm_dev *dev);
+ void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
+ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
+-void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+-			  u16 hash, bool rx_wlan);
++void airoha_ppe_check_rx(struct airoha_ppe *ppe, struct sk_buff *skb,
++			 struct net_device *indev, u16 hash, bool rx_wlan);
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
+ int airoha_ppe_init(struct airoha_eth *eth);
+ void airoha_ppe_deinit(struct airoha_eth *eth);
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -5,6 +5,9 @@
+  */
+ 
+ #include <linux/bitmap.h>
++#include <linux/if_bridge.h>
++#include <net/ip.h>
++#include <net/netevent.h>
+ #include <linux/ip.h>
+ #include <linux/ipv6.h>
+ #include <linux/kstrtox.h>
+@@ -233,7 +236,6 @@ static void airoha_ppe_hw_init(struct ai
+ 			      PPE_SRAM_HASH1_MODE_MASK |
+ 			      PPE_DRAM_HASH0_MODE_MASK |
+ 			      PPE_DRAM_HASH1_MODE_MASK,
+-			      FIELD_PREP(PPE_SRAM_TABLE_EN_MASK, 1) |
+ 			      FIELD_PREP(PPE_SRAM_HASH1_EN_MASK, 1) |
+ 			      FIELD_PREP(PPE_SRAM_HASH1_MODE_MASK, 1) |
+ 			      FIELD_PREP(PPE_DRAM_HASH1_MODE_MASK, 3));
+@@ -345,7 +347,7 @@ static int airoha_ppe_flow_mangle_ipv4(c
+ }
+ 
+ static int airoha_ppe_get_wdma_info(struct net_device *dev, const u8 *addr,
+-				    struct airoha_wdma_info *info)
++				    struct airoha_wdma_info *info, bool direct)
+ {
+ 	struct net_device_path_stack stack;
+ 	struct net_device_path_ctx ctx = {
+@@ -365,8 +367,11 @@ static int airoha_ppe_get_wdma_info(stru
+ 	if (err)
+ 		return err;
+ 
++	if (!stack.num_paths)
++		return -ENOENT;
+ 	path = &stack.path[stack.num_paths - 1];
+-	if (path->type != DEV_PATH_MTK_WDMA)
++	if (path->type != DEV_PATH_MTK_WDMA ||
++	    (direct && (stack.num_paths != 1 || path->dev != dev)))
+ 		return -EINVAL;
+ 
+ 	info->idx = path->mtk_wdma.wdma_idx;
+@@ -426,8 +431,8 @@ static int airoha_ppe_foe_entry_prepare(
+ 	if (netdev) {
+ 		struct airoha_wdma_info info = {};
+ 
+-		if (!airoha_ppe_get_wdma_info(netdev, data->eth.h_dest,
+-					      &info)) {
++		if (!airoha_ppe_get_wdma_info(netdev, data->eth.h_dest, &info,
++					      type == PPE_PKT_TYPE_BRIDGE)) {
+ 			val |= FIELD_PREP(AIROHA_FOE_IB2_NBQ, info.idx) |
+ 			       FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT,
+ 					  FE_PSE_PORT_CDM4);
+@@ -766,7 +771,7 @@ airoha_ppe_foe_entry_set_soe_info(struct
+ 	return 0;
+ }
+ 
+-static u32 airoha_ppe_foe_get_entry_hash(struct airoha_ppe *ppe,
++static int airoha_ppe_foe_get_entry_hash(struct airoha_ppe *ppe,
+ 					 struct airoha_foe_entry *hwe)
+ {
+ 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1);
+@@ -804,11 +809,8 @@ static u32 airoha_ppe_foe_get_entry_hash
+ 		hv3 = l2->common.dest_mac_hi;
+ 		break;
+ 	}
+-	case PPE_PKT_TYPE_IPV4_DSLITE:
+-	case PPE_PKT_TYPE_IPV6_6RD:
+ 	default:
+-		WARN_ON_ONCE(1);
+-		return ppe_hash_mask;
++		return -EOPNOTSUPP;
+ 	}
+ 
+ 	hash = (hv1 & hv2) | ((~hv1) & hv3);
+@@ -916,8 +918,70 @@ static void airoha_ppe_foe_flow_stats_up
+ 		FIELD_PREP(AIROHA_FOE_IB2_NBQ, nbq);
+ }
+ 
++struct airoha_subflow_mac {
++	struct hlist_node node;
++	struct airoha_flow_table_entry *owner;
++	u64 addr;
++};
++
++struct airoha_subflow_dev {
++	struct hlist_node node;
++	struct airoha_rx_subflow *sub;
++	int ifindex;
++};
++
++enum airoha_subflow_port {
++	AIROHA_SUBFLOW_BRIDGE,
++	AIROHA_SUBFLOW_INGRESS,
++	AIROHA_SUBFLOW_EGRESS,
++};
++
++struct airoha_rx_subflow {
++	struct airoha_subflow_mac macs[2];
++	struct airoha_subflow_dev devs[3];
++	struct list_head list;
++	u64 net_cookie;
++	bool retiring;
++	struct airoha_flow_table_entry flow;
++};
++
++static bool airoha_ppe_slot_retiring(struct airoha_ppe *ppe, u32 hash)
++{
++	struct airoha_flow_table_entry *owner = ppe->foe_owner[hash];
++
++	return owner && owner->type == FLOW_TYPE_L2_SUBFLOW &&
++	       container_of(owner, struct airoha_rx_subflow, flow)->retiring;
++}
++
++/* Stop SRAM lookups immediately while firmware retirement is outstanding.
++ * The RAM access port remains available to read and invalidate the slot.
++ */
++static void airoha_ppe_sram_lookup(struct airoha_ppe *ppe, bool enable)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++
++	lockdep_assert_held(&ppe_lock);
++	for (i = 0; i < eth->soc->num_ppe; i++) {
++		airoha_fe_rmw(eth, REG_PPE_TB_HASH_CFG(i), PPE_SRAM_TABLE_EN_MASK,
++			      enable ? PPE_SRAM_TABLE_EN_MASK : 0);
++		airoha_fe_rr(eth, REG_PPE_TB_HASH_CFG(i));
++	}
++}
++
++static void airoha_ppe_quarantine_sram(struct airoha_ppe *ppe, u32 hash)
++{
++	lockdep_assert_held(&ppe_lock);
++	if (test_and_set_bit(hash, ppe->foe_quarantine))
++		return;
++
++	airoha_ppe_sram_lookup(ppe, false);
++	if (!ppe->stopping)
++		queue_delayed_work(system_long_wq, &ppe->sram_recover, 0);
++}
++
+ static struct airoha_foe_entry *
+-airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 hash)
++__airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 hash)
+ {
+ 	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+ 
+@@ -957,6 +1021,14 @@ airoha_ppe_foe_get_entry_locked(struct a
+ 	return ppe->foe + hash * sizeof(struct airoha_foe_entry);
+ }
+ 
++static struct airoha_foe_entry *
++airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 hash)
++{
++	if (hash >= airoha_ppe_get_total_num_entries(ppe) || airoha_ppe_slot_retiring(ppe, hash))
++		return NULL;
++	return __airoha_ppe_foe_get_entry_locked(ppe, hash);
++}
++
+ struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
+ 						  u32 hash)
+ {
+@@ -975,7 +1047,8 @@ static bool airoha_ppe_foe_compare_entry
+ 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
+ 	int len;
+ 
+-	if ((hwe->ib1 ^ e->data.ib1) & AIROHA_FOE_IB1_BIND_UDP)
++	if ((hwe->ib1 ^ e->data.ib1) & (AIROHA_FOE_IB1_BIND_PACKET_TYPE |
++					 AIROHA_FOE_IB1_BIND_UDP))
+ 		return false;
+ 
+ 	if (type > PPE_PKT_TYPE_IPV4_DSLITE)
+@@ -1003,7 +1076,8 @@ static int airoha_ppe_foe_commit_entry(s
+ 				       struct airoha_flow_table_entry *owner)
+ {
+ 	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+-	struct airoha_foe_entry *hwe;
++	struct airoha_foe_entry entry = *e, *hwe;
++	bool bind = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, entry.ib1) == AIROHA_FOE_STATE_BIND;
+ 	u32 ts = airoha_ppe_get_timestamp(ppe);
+ 	struct airoha_eth *eth = ppe->eth;
+ 	struct airoha_npu *npu;
+@@ -1013,9 +1087,13 @@ static int airoha_ppe_foe_commit_entry(s
+ 
+ 	if (hash >= airoha_ppe_get_total_num_entries(ppe))
+ 		return -EINVAL;
+-	if (ppe->foe_flush_pending || test_bit(hash, ppe->foe_quarantine))
++	if (ppe->foe_flush_pending || test_bit(hash, ppe->foe_quarantine) ||
++	    ((owner || bind) && airoha_ppe_slot_retiring(ppe, hash)))
+ 		return -EBUSY;
+ 	hwe = ppe->foe + hash * sizeof(*hwe);
++	if (owner && ppe->foe_owner[hash] && ppe->foe_owner[hash] != owner &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) == AIROHA_FOE_STATE_BIND)
++		return -EBUSY;
+ 
+ 	/* Retire a flow's former slot before publishing its replacement. This
+ 	 * makes a failed source retirement leave the old owner intact and a
+@@ -1033,29 +1111,34 @@ static int airoha_ppe_foe_commit_entry(s
+ 			return -EIO;
+ 	}
+ 
+-	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
+-	wmb();
+-
+-	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+-	e->ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_TIMESTAMP, ts);
+-	hwe->ib1 = e->ib1;
+-
+ 	rcu_read_lock();
+-
+ 	npu = rcu_dereference(eth->npu);
+ 	if (!npu) {
+ 		err = -ENODEV;
+ 		goto unlock;
+ 	}
+ 
+-	if (!rx_wlan)
+-		airoha_ppe_foe_flow_stats_update(ppe, npu, hwe, hash);
++	if (bind) {
++		entry.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
++		entry.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_TIMESTAMP, ts);
++		if (!rx_wlan)
++			airoha_ppe_foe_flow_stats_update(ppe, npu, &entry, hash);
++	}
+ 
++	if (hash >= sram_num_entries &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) == AIROHA_FOE_STATE_BIND) {
++		WRITE_ONCE(hwe->ib1, 0);
++		dma_wmb();
++	}
++	memcpy(&hwe->d, &entry.d, sizeof(*hwe) - sizeof(hwe->ib1));
++	dma_wmb();
++	WRITE_ONCE(hwe->ib1, entry.ib1);
+ 	if (hash < sram_num_entries) {
+ 		dma_addr_t addr = ppe->foe_dma + hash * sizeof(*hwe);
+ 		bool ppe2 = airoha_ppe_is_enabled(eth, 1) &&
+ 			    hash >= PPE_SRAM_NUM_ENTRIES;
+ 
++		dma_wmb();
+ 		err = npu->ops.ppe_foe_commit_entry(npu, addr, sizeof(*hwe),
+ 						    hash, ppe2);
+ 	}
+@@ -1067,13 +1150,14 @@ unlock:
+ 		 * the DMA source and its uncertain hardware slot out of reuse.
+ 		 */
+ 		if (err == -ETIMEDOUT)
+-			set_bit(hash, ppe->foe_quarantine);
++			airoha_ppe_quarantine_sram(ppe, hash);
+ 		return err;
+ 	}
+ 
+ 	if (ppe->foe_owner[hash])
+ 		airoha_ppe_foe_flow_unbind(ppe, ppe->foe_owner[hash]);
+ 	if (owner) {
++		owner->data.ib1 = entry.ib1;
+ 		owner->hash = hash;
+ 		ppe->foe_owner[hash] = owner;
+ 	}
+@@ -1093,7 +1177,9 @@ static bool airoha_ppe_foe_commit_slot_f
+ 	if (!hwe)
+ 		return false;
+ 
+-	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
++	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1));
++	if (state == AIROHA_FOE_STATE_BIND && ppe->foe_owner[hash])
++		return false;
+ 	if (state == AIROHA_FOE_STATE_INVALID || state == AIROHA_FOE_STATE_FIN)
+ 		return true;
+ 
+@@ -1112,7 +1198,9 @@ static bool airoha_ppe_foe_commit_slot_m
+ 	if (!hwe)
+ 		return false;
+ 
+-	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
++	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1));
++	if (state == AIROHA_FOE_STATE_BIND && ppe->foe_owner[hash])
++		return false;
+ 	if (state == AIROHA_FOE_STATE_INVALID)
+ 		return false;
+ 
+@@ -1173,24 +1261,230 @@ static u32 airoha_ppe_foe_commit_hash(st
+ 	return 0xffff;
+ }
+ 
++static void airoha_ppe_remove_subflow(struct airoha_ppe *ppe,
++				      struct airoha_flow_table_entry *e)
++{
++	struct airoha_rx_subflow *sub = container_of(e, struct airoha_rx_subflow, flow);
++	struct airoha_foe_entry *hw;
++	u32 hash = e->hash;
++	int i;
++
++	lockdep_assert_held(&ppe_lock);
++	for (i = 0; i < ARRAY_SIZE(sub->macs); i++)
++		hash_del(&sub->macs[i].node);
++	for (i = 0; i < ARRAY_SIZE(sub->devs); i++)
++		hash_del(&sub->devs[i].node);
++	list_del(&sub->list);
++	hlist_del_init(&e->l2_subflow_node);
++
++	if (hash != U16_MAX && ppe->foe_owner[hash] == e) {
++		if (hash < airoha_ppe_get_total_sram_num_entries(ppe)) {
++			sub->retiring = true;
++			if (list_empty(&ppe->sram_unbind_list))
++				airoha_ppe_sram_lookup(ppe, false);
++			list_add_tail(&sub->list, &ppe->sram_unbind_list);
++			queue_work(system_highpri_wq, &ppe->sram_unbind_work);
++			return;
++		}
++
++		hw = airoha_ppe_foe_get_entry_locked(ppe, hash);
++		if (hw && FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hw->ib1)) ==
++			  AIROHA_FOE_STATE_BIND && airoha_ppe_foe_compare_entry(e, hw)) {
++			WRITE_ONCE(hw->ib1, 0);
++			dma_wmb();
++		}
++		airoha_ppe_foe_flow_unbind(ppe, e);
++	}
++	kfree(sub);
++}
++
++static void airoha_ppe_retire_sram_subflow(struct airoha_ppe *ppe, struct airoha_rx_subflow *sub)
++{
++	struct airoha_foe_entry inv = {}, *hw;
++	u32 hash = sub->flow.hash;
++	int err = 0;
++
++	lockdep_assert_held(&ppe_lock);
++	if (hash != U16_MAX && ppe->foe_owner[hash] == &sub->flow) {
++		if (!ppe->foe_flush_pending && rcu_access_pointer(ppe->eth->npu)) {
++			hw = __airoha_ppe_foe_get_entry_locked(ppe, hash);
++			if (!hw)
++				err = -EIO;
++			else if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hw->ib1)) ==
++				 AIROHA_FOE_STATE_BIND && airoha_ppe_foe_compare_entry(&sub->flow, hw))
++				err = airoha_ppe_foe_commit_entry(ppe, &inv, hash, false, NULL);
++
++			if (err && !ppe->stopping)
++				airoha_ppe_quarantine_sram(ppe, hash);
++		}
++		airoha_ppe_foe_flow_unbind(ppe, &sub->flow);
++	}
++	list_del(&sub->list);
++	kfree(sub);
++}
++
++static void airoha_ppe_sram_unbind_work(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(work, struct airoha_ppe, sram_unbind_work);
++	struct airoha_rx_subflow *sub;
++
++	for (;;) {
++		spin_lock_bh(&ppe_lock);
++		sub = list_first_entry_or_null(&ppe->sram_unbind_list, typeof(*sub), list);
++		if (!sub) {
++			spin_unlock_bh(&ppe_lock);
++			break;
++		}
++		airoha_ppe_retire_sram_subflow(ppe, sub);
++		if (list_empty(&ppe->sram_unbind_list) && !ppe->stopping && !ppe->foe_flush_pending &&
++		    rcu_access_pointer(ppe->eth->npu) &&
++		    bitmap_empty(ppe->foe_quarantine, airoha_ppe_get_total_sram_num_entries(ppe)))
++			airoha_ppe_sram_lookup(ppe, true);
++		spin_unlock_bh(&ppe_lock);
++		cond_resched();
++	}
++}
++
++static void airoha_ppe_flush_subflow_list(struct airoha_ppe *ppe, struct list_head *head,
++					  bool policy)
++{
++	struct airoha_rx_subflow *sub, *tmp;
++
++	list_for_each_entry_safe(sub, tmp, head, list)
++		if (!policy || hlist_unhashed(&sub->flow.l2_subflow_node))
++			airoha_ppe_remove_subflow(ppe, &sub->flow);
++}
++
++static void airoha_ppe_flush_bridge_dev(struct airoha_ppe *ppe, const struct net_device *dev,
++					bool policy)
++{
++	struct airoha_subflow_dev *port;
++	struct hlist_node *tmp;
++	int i;
++
++	if (!dev) {
++		airoha_ppe_flush_subflow_list(ppe, &ppe->rx_subflows, policy);
++		airoha_ppe_flush_subflow_list(ppe, &ppe->rx_gc_pending, policy);
++		return;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(ppe->rx_subflow_devs); i++) {
++		hash_for_each_possible_safe(ppe->rx_subflow_devs[i], port, tmp, node, dev->ifindex) {
++			struct airoha_rx_subflow *sub = port->sub;
++
++			if (port->ifindex == dev->ifindex && sub->net_cookie == dev_net(dev)->net_cookie &&
++			    (!policy || hlist_unhashed(&sub->flow.l2_subflow_node)))
++				airoha_ppe_remove_subflow(ppe, &sub->flow);
++		}
++	}
++}
++
++static int airoha_ppe_bridge_event(struct notifier_block *nb, unsigned long event, void *ptr)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe, bridge_nb);
++	const struct netevent_bridge_path *change = ptr;
++	const struct net_device *dev;
++	struct airoha_subflow_mac *mac;
++	struct hlist_node *tmp;
++	u64 addr;
++	int i;
++
++	if (event != NETEVENT_BRIDGE_PATH_CHANGE)
++		return NOTIFY_DONE;
++	dev = change->dev;
++	spin_lock_bh(&ppe_lock);
++	if (!change->addr) {
++		airoha_ppe_flush_bridge_dev(ppe, dev, change->policy);
++		goto out;
++	}
++
++	addr = ether_addr_to_u64(change->addr);
++	for (i = 0; i < ARRAY_SIZE(ppe->rx_subflow_macs); i++) {
++		hash_for_each_possible_safe(ppe->rx_subflow_macs[i], mac, tmp, node, addr) {
++			struct airoha_rx_subflow *s = container_of(mac->owner,
++								   struct airoha_rx_subflow, flow);
++
++			if (mac->addr == addr && s->net_cookie == dev_net(dev)->net_cookie &&
++			    (!netif_is_bridge_master(dev) ||
++			     s->devs[AIROHA_SUBFLOW_BRIDGE].ifindex == dev->ifindex))
++				airoha_ppe_remove_subflow(ppe, mac->owner);
++		}
++	}
++out:
++	spin_unlock_bh(&ppe_lock);
++	return NOTIFY_DONE;
++}
++
++static int airoha_ppe_netdev_event(struct notifier_block *nb, unsigned long event, void *ptr)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe, netdev_nb);
++
++	switch (event) {
++	case NETDEV_DOWN:
++	case NETDEV_CHANGE:
++	case NETDEV_CHANGEADDR:
++	case NETDEV_CHANGEUPPER:
++	case NETDEV_UNREGISTER:
++		spin_lock_bh(&ppe_lock);
++		airoha_ppe_flush_bridge_dev(ppe, netdev_notifier_info_to_dev(ptr), false);
++		spin_unlock_bh(&ppe_lock);
++	}
++	return NOTIFY_DONE;
++}
++
++static void airoha_ppe_rx_gc(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(to_delayed_work(work), struct airoha_ppe, rx_gc);
++	struct airoha_rx_subflow *sub;
++	unsigned int budget = 32;
++
++	spin_lock_bh(&ppe_lock);
++	if (list_empty(&ppe->rx_gc_pending))
++		list_splice_init(&ppe->rx_subflows, &ppe->rx_gc_pending);
++	while (budget-- && !list_empty(&ppe->rx_gc_pending)) {
++		struct airoha_foe_entry *hw;
++
++		sub = list_first_entry(&ppe->rx_gc_pending, typeof(*sub), list);
++		hw = airoha_ppe_foe_get_entry_locked(ppe, sub->flow.hash);
++		if (hw && FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hw->ib1)) ==
++			  AIROHA_FOE_STATE_BIND && airoha_ppe_foe_compare_entry(&sub->flow, hw)) {
++			list_move_tail(&sub->list, &ppe->rx_subflows);
++			continue;
++		}
++		if (hw)
++			airoha_ppe_foe_flow_unbind(ppe, &sub->flow);
++		airoha_ppe_remove_subflow(ppe, &sub->flow);
++	}
++	if (!ppe->stopping && !list_empty(&ppe->rx_gc_pending))
++		mod_delayed_work(system_long_wq, &ppe->rx_gc, 0);
++	else if (!ppe->stopping && !list_empty(&ppe->rx_subflows))
++		queue_delayed_work(system_long_wq, &ppe->rx_gc, 5 * HZ);
++	spin_unlock_bh(&ppe_lock);
++}
++
+ static void airoha_ppe_foe_remove_flow(struct airoha_ppe *ppe,
+ 				       struct airoha_flow_table_entry *e)
+ {
+ 	lockdep_assert_held(&ppe_lock);
+ 
++	if (e->type == FLOW_TYPE_L2_SUBFLOW) {
++		airoha_ppe_remove_subflow(ppe, e);
++		return;
++	}
+ 	hlist_del_init(&e->list);
+-	if (e->hash != 0xffff && ppe->foe_owner[e->hash] == e) {
++	if (e->hash != U16_MAX && ppe->foe_owner[e->hash] == e) {
++		u32 hash = e->hash;
++		int err;
++
+ 		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
+ 		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
+ 					  AIROHA_FOE_STATE_INVALID);
+-		airoha_ppe_foe_commit_entry(ppe, &e->data, e->hash, false,
+-					    NULL);
++		err = airoha_ppe_foe_commit_entry(ppe, &e->data, hash, false, NULL);
++		if (err && !ppe->stopping &&
++		    hash < airoha_ppe_get_total_sram_num_entries(ppe))
++			airoha_ppe_quarantine_sram(ppe, hash);
+ 	}
+ 	airoha_ppe_foe_flow_unbind(ppe, e);
+-	if (e->type == FLOW_TYPE_L2_SUBFLOW) {
+-		hlist_del_init(&e->l2_subflow_node);
+-		kfree(e);
+-	}
+ }
+ 
+ static void airoha_ppe_foe_remove_l2_flow(struct airoha_ppe *ppe,
+@@ -1220,9 +1514,92 @@ static void airoha_ppe_foe_flow_remove_e
+ 	spin_unlock_bh(&ppe_lock);
+ }
+ 
++static bool airoha_ppe_foe_rx_match(const struct airoha_foe_entry *hwe,
++				    const struct sk_buff *skb)
++{
++	const struct airoha_foe_ipv4_tuple *v4 = &hwe->ipv4.orig_tuple;
++	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1);
++	struct flow_dissector_key_ports ports_buf, *ports;
++	u16 sport, dport;
++	int off, end;
++	u8 proto;
++
++	if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) != AIROHA_FOE_STATE_UNBIND ||
++	    !skb_mac_header_was_set(skb))
++		return false;
++	off = skb_mac_offset(skb) + ETH_HLEN;
++	if (off < 0 || off > skb_headlen(skb))
++		return false;
++
++	switch (type) {
++	case PPE_PKT_TYPE_IPV4_ROUTE:
++	case PPE_PKT_TYPE_IPV4_HNAPT: {
++		struct iphdr buf, *iph;
++
++		if (eth_hdr(skb)->h_proto != htons(ETH_P_IP))
++			return false;
++		iph = skb_header_pointer(skb, off, sizeof(buf), &buf);
++		if (!iph || iph->version != 4 || iph->ihl != 5 || ip_is_fragment(iph) ||
++		    v4->src_ip != ntohl(iph->saddr) || v4->dest_ip != ntohl(iph->daddr))
++			return false;
++		end = off + ntohs(iph->tot_len);
++		off += sizeof(buf);
++		if (end < off || end > skb->len)
++			return false;
++		proto = iph->protocol;
++		if (type == PPE_PKT_TYPE_IPV4_ROUTE)
++			return v4->protocol == proto && proto != IPPROTO_TCP && proto != IPPROTO_UDP;
++		sport = v4->src_port;
++		dport = v4->dest_port;
++		break;
++	}
++	case PPE_PKT_TYPE_IPV6_ROUTE_3T:
++	case PPE_PKT_TYPE_IPV6_ROUTE_5T: {
++		struct ipv6hdr buf, *ip6;
++		u32 src[4], dst[4];
++
++		if (eth_hdr(skb)->h_proto != htons(ETH_P_IPV6))
++			return false;
++		ip6 = skb_header_pointer(skb, off, sizeof(buf), &buf);
++		if (!ip6 || ip6->version != 6 || ipv6_ext_hdr(ip6->nexthdr))
++			return false;
++		ipv6_addr_be32_to_cpu(src, ip6->saddr.s6_addr32);
++		ipv6_addr_be32_to_cpu(dst, ip6->daddr.s6_addr32);
++		if (memcmp(src, hwe->ipv6.src_ip, sizeof(src)) ||
++		    memcmp(dst, hwe->ipv6.dest_ip, sizeof(dst)))
++			return false;
++		off += sizeof(buf);
++		end = off + ntohs(ip6->payload_len);
++		if (end > skb->len)
++			return false;
++		proto = ip6->nexthdr;
++		if (type == PPE_PKT_TYPE_IPV6_ROUTE_3T)
++			return hwe->ipv6.protocol == proto &&
++			       proto != IPPROTO_TCP && proto != IPPROTO_UDP;
++		sport = hwe->ipv6.src_port;
++		dport = hwe->ipv6.dest_port;
++		break;
++	}
++	case PPE_PKT_TYPE_BRIDGE: {
++		struct airoha_foe_bridge br = {};
++
++		airoha_ppe_foe_set_bridge_addrs(&br, eth_hdr(skb));
++		return !memcmp(&br, &hwe->bridge, offsetof(struct airoha_foe_bridge, ib2));
++	}
++	default:
++		return false;
++	}
++
++	if (proto != ((hwe->ib1 & AIROHA_FOE_IB1_BIND_UDP) ? IPPROTO_UDP : IPPROTO_TCP) ||
++	    end - off < (proto == IPPROTO_UDP ? sizeof(struct udphdr) : sizeof(struct tcphdr)))
++		return false;
++	ports = skb_header_pointer(skb, off, sizeof(ports_buf), &ports_buf);
++	return ports && ntohs(ports->src) == sport && ntohs(ports->dst) == dport;
++}
++
+ static int
+ airoha_ppe_foe_commit_subflow(struct airoha_ppe *ppe,
+-			      const struct airoha_foe_entry *bridge,
++			      const struct airoha_foe_entry *bridge, const struct sk_buff *skb,
+ 			      u32 hash, bool rx_wlan,
+ 			      struct airoha_flow_table_entry *owner)
+ {
+@@ -1235,6 +1612,8 @@ airoha_ppe_foe_commit_subflow(struct air
+ 		return -EINVAL;
+ 
+ 	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
++	if (!airoha_ppe_foe_rx_match(&hwe, skb))
++		return -ESTALE;
+ 	hwe.ib1 = (hwe.ib1 & mask) | (bridge->ib1 & ~mask);
+ 
+ 	type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe.ib1);
+@@ -1257,126 +1636,65 @@ airoha_ppe_foe_commit_subflow(struct air
+ 	}
+ 
+ 	hwe.bridge.data = bridge->bridge.data;
+-	return airoha_ppe_foe_commit_entry(ppe, &hwe, hash, rx_wlan, owner);
++	owner->data = hwe;
++	return airoha_ppe_foe_commit_entry(ppe, &owner->data, hash, rx_wlan, owner);
+ }
+ 
+-static int
+-airoha_ppe_foe_commit_subflow_entry(struct airoha_ppe *ppe,
+-				    struct airoha_flow_table_entry *e,
++static void airoha_ppe_bind_subflow(struct airoha_ppe *ppe, struct sk_buff *skb,
++				    struct net_device *in, struct net_device *out,
++				    const struct airoha_foe_entry *bridge,
++				    struct airoha_flow_table_entry *parent,
+ 				    u32 hash, bool rx_wlan)
+ {
+-	struct airoha_flow_table_entry *f;
+-	int err;
++	const struct net_device *master = netdev_master_upper_dev_get_rcu(in);
++	struct airoha_rx_subflow *sub;
++	int i;
+ 
+-	f = kzalloc(sizeof(*f), GFP_ATOMIC);
+-	if (!f)
+-		return -ENOMEM;
++	if (!master)
++		return;
++	sub = kzalloc(sizeof(*sub), GFP_ATOMIC);
++	if (!sub)
++		return;
+ 
+-	f->hash = 0xffff;
+-	err = airoha_ppe_foe_commit_subflow(ppe, &e->data, hash, rx_wlan, f);
+-	if (err) {
+-		kfree(f);
+-		return err;
++	sub->net_cookie = dev_net(in)->net_cookie;
++	sub->devs[AIROHA_SUBFLOW_BRIDGE].ifindex = master->ifindex;
++	sub->devs[AIROHA_SUBFLOW_INGRESS].ifindex = in->ifindex;
++	sub->devs[AIROHA_SUBFLOW_EGRESS].ifindex = out->ifindex;
++	sub->macs[0].addr = ether_addr_to_u64(eth_hdr(skb)->h_source);
++	sub->macs[1].addr = ether_addr_to_u64(eth_hdr(skb)->h_dest);
++	sub->flow.type = FLOW_TYPE_L2_SUBFLOW;
++	sub->flow.hash = U16_MAX;
++	if (airoha_ppe_foe_commit_subflow(ppe, bridge, skb, hash, rx_wlan, &sub->flow)) {
++		kfree(sub);
++		return;
+ 	}
+ 
+-	hlist_add_head(&f->l2_subflow_node, &e->l2_flows);
+-	f->type = FLOW_TYPE_L2_SUBFLOW;
+-
+-	return 0;
+-}
+-
+-static bool
+-airoha_ppe_foe_prepare_bridge_subflow_dev(struct airoha_ppe *ppe,
+-					  struct net_device *dev,
+-					  struct airoha_flow_data *data,
+-					  struct airoha_foe_entry *hwe)
+-{
+-	int err;
+-
+-	err = airoha_ppe_foe_entry_prepare(ppe->eth, hwe, dev,
+-					   PPE_PKT_TYPE_BRIDGE, data, 0, 0);
+-	if (err)
+-		return false;
+-
+-	return true;
+-}
+-
+-static struct net_device *
+-airoha_ppe_foe_get_bridge_master(struct net_device *dev)
+-{
+-	struct net_device *master = NULL;
+-
+-	rcu_read_lock();
+-	master = netdev_master_upper_dev_get_rcu(dev);
+-	if (master && netif_is_bridge_master(master))
+-		dev_hold(master);
+-	else
+-		master = NULL;
+-	rcu_read_unlock();
+-
+-	return master;
++	for (i = 0; i < ARRAY_SIZE(sub->macs); i++) {
++		sub->macs[i].owner = &sub->flow;
++		hash_add(ppe->rx_subflow_macs[i], &sub->macs[i].node, sub->macs[i].addr);
++	}
++	for (i = 0; i < ARRAY_SIZE(sub->devs); i++) {
++		sub->devs[i].sub = sub;
++		hash_add(ppe->rx_subflow_devs[i], &sub->devs[i].node, sub->devs[i].ifindex);
++	}
++	if (parent)
++		hlist_add_head(&sub->flow.l2_subflow_node, &parent->l2_flows);
++	list_add_tail(&sub->list, &ppe->rx_subflows);
++	queue_delayed_work(system_long_wq, &ppe->rx_gc, 5 * HZ);
+ }
+ 
+ static bool
+-airoha_ppe_foe_prepare_bridge_subflow(struct airoha_ppe *ppe,
+-				      struct sk_buff *skb,
+-				      struct airoha_foe_entry *hwe)
++airoha_ppe_prepare_bridge(struct airoha_ppe *ppe, const struct sk_buff *skb,
++			  struct net_device *egress, struct airoha_foe_entry *hwe)
+ {
+-	struct net_device_path_stack stack;
+-	struct ethhdr *eh = eth_hdr(skb);
+-	struct net_device_path_ctx ctx = {};
++	const struct ethhdr *eh = eth_hdr(skb);
+ 	struct airoha_flow_data data = {};
+-	struct net_device *master, *egress;
+-	int err;
+-
+-	if (!is_valid_ether_addr(eh->h_source) ||
+-	    !is_valid_ether_addr(eh->h_dest))
+-		return false;
+ 
+ 	ether_addr_copy(data.eth.h_dest, eh->h_dest);
+ 	ether_addr_copy(data.eth.h_source, eh->h_source);
+ 
+-	if (!skb->dev)
+-		return false;
+-
+-	/* Unbound hits can arrive before flowtable creates the L2 master flow
+-	 * normally used for subflow binding. Start at the bridge master so the
+-	 * FDB selects the destination port instead of reusing the ingress AP.
+-	 */
+-	master = airoha_ppe_foe_get_bridge_master(skb->dev);
+-	if (!master)
+-		return false;
+-
+-	ctx.dev = master;
+-	ether_addr_copy(ctx.daddr, eh->h_dest);
+-	rcu_read_lock();
+-	err = dev_fill_forward_path(&ctx, &stack);
+-	if (err || stack.num_paths < 2 ||
+-	    stack.path[0].type != DEV_PATH_BRIDGE) {
+-		rcu_read_unlock();
+-		dev_put(master);
+-		return false;
+-	}
+-
+-	/* The path immediately below the bridge is the real egress port. It
+-	 * can be an AP netdev (resolved to WDMA by entry_prepare), a direct
+-	 * GDM netdev, or a DSA user port.
+-	 */
+-	egress = (struct net_device *)stack.path[1].dev;
+-	if (!egress) {
+-		rcu_read_unlock();
+-		dev_put(master);
+-		return false;
+-	}
+-	dev_hold(egress);
+-	rcu_read_unlock();
+-
+-	dev_put(master);
+-	err = airoha_ppe_foe_prepare_bridge_subflow_dev(ppe, egress, &data,
+-							hwe);
+-	dev_put(egress);
+-
+-	return err;
++	return !airoha_ppe_foe_entry_prepare(ppe->eth, hwe, egress,
++					     PPE_PKT_TYPE_BRIDGE, &data, 0, 0);
+ }
+ 
+ static bool airoha_ppe_soe_sa_live(struct airoha_ppe *ppe, u8 sa_index,
+@@ -1471,7 +1789,7 @@ void airoha_ppe_soe_mark_skb(struct airo
+ 	 * the PPE entry once the final egress descriptor is known.
+ 	 */
+ 	spin_lock_bh(&ppe_lock);
+-	if (airoha_ppe_soe_sa_live(ppe, sa_index, cookie)) {
++	if (!ppe->foe_flush_pending && airoha_ppe_soe_sa_live(ppe, sa_index, cookie)) {
+ 		airoha_ppe_soe_meta_store(&ppe->soe_meta[hash], hash, hash,
+ 					  sa_index, hop, cookie, ext->observation);
+ 		ppe->foe_check_time[hash] = 0;
+@@ -1722,73 +2040,70 @@ unlock:
+ }
+ 
+ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
+-					struct sk_buff *skb,
++					struct sk_buff *skb, struct net_device *indev,
+ 					u32 hash, bool rx_wlan)
+ {
+-	struct airoha_foe_entry bridge_hwe = {};
++	struct airoha_foe_entry bridge_hwe, *hwe;
+ 	struct airoha_flow_table_entry *e;
+-	struct airoha_foe_bridge br = {};
+-	struct airoha_foe_entry *hwe;
+-	bool commit_done = false;
+-	bool bridge_ready = false;
+-	bool local = skb->pkt_type == PACKET_HOST;
+-	struct hlist_node *n;
+-	u32 index, state;
+-
+-	if (!local)
+-		bridge_ready = airoha_ppe_foe_prepare_bridge_subflow(ppe, skb,
+-								     &bridge_hwe);
++	struct net_device *egress;
++	int index;
+ 
++	rcu_read_lock();
+ 	spin_lock_bh(&ppe_lock);
+-
+-	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
+-	if (!hwe)
++	if (ppe->stopping || !rcu_access_pointer(ppe->eth->npu))
+ 		goto unlock;
+-
+-	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
+-	if (state == AIROHA_FOE_STATE_BIND)
++	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
++	if (!hwe || FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) !=
++		    AIROHA_FOE_STATE_UNBIND)
+ 		goto unlock;
+ 
+ 	index = airoha_ppe_foe_get_entry_hash(ppe, hwe);
+-	hlist_for_each_entry_safe(e, n, &ppe->foe_flow[index], list) {
+-		if (e->type == FLOW_TYPE_L2_SUBFLOW) {
+-			state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
+-			if (state != AIROHA_FOE_STATE_BIND) {
+-				airoha_ppe_foe_flow_unbind(ppe, e);
+-				airoha_ppe_foe_remove_flow(ppe, e);
+-			}
+-			continue;
+-		}
+-
+-		if ((local && e->type == FLOW_TYPE_L2) ||
+-		    !airoha_ppe_foe_compare_entry(e, hwe))
++	if (index < 0)
++		goto unlock;
++	hlist_for_each_entry(e, &ppe->foe_flow[index], list) {
++		if (!airoha_ppe_foe_compare_entry(e, hwe))
+ 			continue;
+-
+ 		if (e->soe_cookie &&
+-		    !airoha_ppe_soe_sa_live(ppe,
+-			FIELD_GET(AIROHA_FOE_ACTDP, e->data.ipv4.data),
+-			e->soe_cookie))
++		    !airoha_ppe_soe_sa_live(ppe, FIELD_GET(AIROHA_FOE_ACTDP, e->data.ipv4.data),
++					    e->soe_cookie))
+ 			continue;
+ 
+-		if (!airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan, e))
+-			commit_done = true;
++		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan, e);
++		goto unlock;
+ 	}
+ 
+-	if (commit_done)
++	if (!indev || !netif_is_bridge_port(indev))
+ 		goto unlock;
+-	if (local)
++	egress = br_port_get_fdb_dst(indev, skb);
++	if (!egress)
+ 		goto unlock;
++	if (rx_wlan) {
++		const struct ethhdr *eth = eth_hdr(skb);
++		struct airoha_wdma_info info;
+ 
+-	airoha_ppe_foe_set_bridge_addrs(&br, eth_hdr(skb));
+-	e = rhashtable_lookup_fast(&ppe->l2_flows, &br,
++		/* Serialize station authorization and intra-BSS exclusion with
++		 * station and link invalidations taking ppe_lock.
++		 */
++		if (airoha_ppe_get_wdma_info(indev, eth->h_source, &info, true) ||
++		    !airoha_ppe_get_wdma_info(indev, eth->h_dest, &info, true))
++			goto unlock;
++	}
++	if (!airoha_ppe_prepare_bridge(ppe, skb, egress, &bridge_hwe))
++		goto unlock;
++
++	e = rhashtable_lookup_fast(&ppe->l2_flows, &bridge_hwe.bridge,
+ 				   airoha_l2_flow_table_params);
+-	if (e)
+-		airoha_ppe_foe_commit_subflow_entry(ppe, e, hash, rx_wlan);
+-	else if (bridge_ready)
+-		airoha_ppe_foe_commit_subflow(ppe, &bridge_hwe, hash, rx_wlan,
+-					      NULL);
++	if (e && (e->net_cookie != dev_net(indev)->net_cookie ||
++		  e->ingress_ifindex != indev->ifindex || e->egress_ifindex != egress->ifindex ||
++		  ((e->data.ib1 ^ bridge_hwe.ib1) & ~AIROHA_FOE_IB1_BIND_TIMESTAMP) ||
++		  memcmp(&e->data.bridge, &bridge_hwe.bridge, sizeof(bridge_hwe.bridge))))
++		goto unlock;
++	if (!e && !br_port_allow_speculative_offload(indev, egress))
++		goto unlock;
++	airoha_ppe_bind_subflow(ppe, skb, indev, egress, &bridge_hwe, e, hash, rx_wlan);
+ unlock:
+ 	spin_unlock_bh(&ppe_lock);
++	rcu_read_unlock();
+ }
+ 
+ static int
+@@ -1806,9 +2121,8 @@ airoha_ppe_foe_l2_flow_commit_entry(stru
+ 	if (IS_ERR(prev))
+ 		return PTR_ERR(prev);
+ 
+-	return rhashtable_replace_fast(&ppe->l2_flows, &prev->l2_node,
+-				       &e->l2_node,
+-				       airoha_l2_flow_table_params);
++	/* The two cookies may belong to different forwarding domains. */
++	return -EEXIST;
+ }
+ 
+ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
+@@ -1816,13 +2130,18 @@ static int airoha_ppe_foe_flow_commit_en
+ {
+ 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
+ 	bool soe_tunnel;
+-	u32 hash;
+-	int err;
++	int hash, err;
+ 
+-	if (type == PPE_PKT_TYPE_BRIDGE)
+-		return airoha_ppe_foe_l2_flow_commit_entry(ppe, e);
++	if (type == PPE_PKT_TYPE_BRIDGE) {
++		spin_lock_bh(&ppe_lock);
++		err = airoha_ppe_foe_l2_flow_commit_entry(ppe, e);
++		spin_unlock_bh(&ppe_lock);
++		return err;
++	}
+ 
+ 	hash = airoha_ppe_foe_get_entry_hash(ppe, &e->data);
++	if (hash < 0)
++		return hash;
+ 	e->type = FLOW_TYPE_L4;
+ 	e->hash = 0xffff;
+ 
+@@ -2155,6 +2474,19 @@ static int airoha_ppe_flow_offload_repla
+ 	if (!e)
+ 		return -ENOMEM;
+ 
++	if (offload_type == PPE_PKT_TYPE_BRIDGE) {
++		struct flow_match_meta meta;
++
++		flow_rule_match_meta(rule, &meta);
++		if (!odev || meta.mask->ingress_ifindex != U32_MAX) {
++			kfree(e);
++			return -EOPNOTSUPP;
++		}
++		e->net_cookie = dev_net(odev)->net_cookie;
++		e->ingress_ifindex = meta.key->ingress_ifindex;
++		e->egress_ifindex = odev->ifindex;
++	}
++
+ 	e->cookie = f->cookie;
+ 	e->soe_cookie = soe_cookie;
+ 	memcpy(&e->data, &hwe, sizeof(e->data));
+@@ -2274,29 +2606,59 @@ static int airoha_ppe_flow_offload_cmd(s
+ 	return -EOPNOTSUPP;
+ }
+ 
++static bool airoha_ppe_sram_needs_recovery(struct airoha_ppe *ppe)
++{
++	lockdep_assert_held(&ppe_lock);
++	return ppe->foe_flush_pending ||
++	       !bitmap_empty(ppe->foe_quarantine, airoha_ppe_get_total_sram_num_entries(ppe));
++}
++
+ static int airoha_ppe_flush_sram_entries(struct airoha_ppe *ppe,
+ 					 struct airoha_npu *npu)
+ {
+ 	u32 ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
+ 	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+ 	struct airoha_foe_entry *hwe = ppe->foe;
++	struct airoha_rx_subflow *sub, *tmp;
++	bool wait;
++	u32 hash;
+ 	int err;
+ 
+-	/* Setup is serialized and the NPU is not published to PPE consumers.
+-	 * On retry, establish that the previous callback released the table
+-	 * before zeroing it again. A timeout alone never establishes that.
++	/* Freeze readers and commits during setup or live recovery. A pending
++	 * firmware callback must release its source before we zero the table.
+ 	 */
+ 	lockdep_assert_held(&flow_offload_mutex);
+-	if (ppe->foe_flush_pending) {
++	spin_lock_bh(&ppe_lock);
++	wait = airoha_ppe_sram_needs_recovery(ppe);
++	/* Unpublish live DRAM actions before retiring owners or clearing any
++	 * payload. On retry the coherent table still belongs to firmware.
++	 */
++	if (!ppe->foe_flush_pending) {
++		for (hash = sram_num_entries; hash < ppe_num_entries; hash++)
++			WRITE_ONCE(hwe[hash].ib1, 0);
++		dma_wmb();
++	}
++	ppe->foe_flush_pending = true;
++	airoha_ppe_sram_lookup(ppe, false);
++	airoha_ppe_flush_bridge_dev(ppe, NULL, false);
++	list_for_each_entry_safe(sub, tmp, &ppe->sram_unbind_list, list)
++		airoha_ppe_retire_sram_subflow(ppe, sub);
++	for (hash = 0; hash < ppe_num_entries; hash++) {
++		struct airoha_flow_table_entry *owner = ppe->foe_owner[hash];
++
++		ppe->soe_meta[hash].valid = 0;
++		if (owner) {
++			memset(&owner->stats, 0, sizeof(owner->stats));
++			airoha_ppe_foe_flow_unbind(ppe, owner);
++		}
++	}
++	spin_unlock_bh(&ppe_lock);
++	if (wait) {
+ 		err = airoha_npu_wait_recovery(npu);
+ 		if (err)
+ 			return err;
+ 	}
+ 
+-	spin_lock_bh(&ppe_lock);
+-	ppe->foe_flush_pending = true;
+-	spin_unlock_bh(&ppe_lock);
+-
+ 	memset(hwe, 0, ppe_num_entries * sizeof(*hwe));
+ 	if (ppe->foe_stats) {
+ 		u32 ppe_num_stats_entries =
+@@ -2311,13 +2673,50 @@ static int airoha_ppe_flush_sram_entries
+ 					    sram_num_entries);
+ 	if (!err) {
+ 		spin_lock_bh(&ppe_lock);
++		bitmap_zero(ppe->foe_quarantine, ppe_num_entries);
+ 		ppe->foe_flush_pending = false;
++		if (!ppe->stopping)
++			airoha_ppe_sram_lookup(ppe, true);
+ 		spin_unlock_bh(&ppe_lock);
+ 	}
+ 
+ 	return err;
+ }
+ 
++static void airoha_ppe_sram_recover_work(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(to_delayed_work(work), struct airoha_ppe,
++					      sram_recover);
++	struct airoha_npu *npu;
++	bool recover;
++
++	mutex_lock(&flow_offload_mutex);
++	npu = rcu_dereference_protected(ppe->eth->npu, lockdep_is_held(&flow_offload_mutex));
++	spin_lock_bh(&ppe_lock);
++	recover = !ppe->stopping && airoha_ppe_sram_needs_recovery(ppe);
++	spin_unlock_bh(&ppe_lock);
++	if (npu && recover && airoha_ppe_flush_sram_entries(ppe, npu)) {
++		spin_lock_bh(&ppe_lock);
++		if (!ppe->stopping)
++			queue_delayed_work(system_long_wq, &ppe->sram_recover, HZ);
++		spin_unlock_bh(&ppe_lock);
++	}
++	mutex_unlock(&flow_offload_mutex);
++}
++
++static void airoha_ppe_npu_deinit(struct airoha_ppe *ppe, struct airoha_npu *npu)
++{
++	bool drain;
++
++	lockdep_assert_held(&flow_offload_mutex);
++	spin_lock_bh(&ppe_lock);
++	drain = airoha_ppe_sram_needs_recovery(ppe);
++	spin_unlock_bh(&ppe_lock);
++	if (drain && airoha_npu_wait_recovery(npu))
++		airoha_npu_drain_mbox(npu);
++	npu->ops.ppe_deinit(npu);
++}
++
+ static int airoha_ppe_set_bind_rate(const char *val,
+ 				    const struct kernel_param *kp)
+ {
+@@ -2426,7 +2825,7 @@ static int airoha_ppe_offload_setup(stru
+ 
+ error_npu_put:
+ 	if (ppe_initialized)
+-		npu->ops.ppe_deinit(npu);
++		airoha_ppe_npu_deinit(ppe, npu);
+ 	airoha_npu_put(npu);
+ 
+ 	return err;
+@@ -2457,10 +2856,9 @@ int airoha_ppe_setup_tc_block_cb(struct
+ 	return err;
+ }
+ 
+-void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+-			  u16 hash, bool rx_wlan)
++void airoha_ppe_check_rx(struct airoha_ppe *ppe, struct sk_buff *skb,
++			 struct net_device *indev, u16 hash, bool rx_wlan)
+ {
+-	struct airoha_ppe *ppe = dev->priv;
+ 	u32 ppe_hash_mask = airoha_ppe_get_total_num_entries(ppe) - 1;
+ 	u16 now, diff;
+ 
+@@ -2468,12 +2866,18 @@ void airoha_ppe_check_skb(struct airoha_
+ 		return;
+ 
+ 	now = (u16)jiffies;
+-	diff = now - ppe->foe_check_time[hash];
++	diff = now - READ_ONCE(ppe->foe_check_time[hash]);
+ 	if (diff < HZ / 10)
+ 		return;
+ 
+-	ppe->foe_check_time[hash] = now;
+-	airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan);
++	WRITE_ONCE(ppe->foe_check_time[hash], now);
++	airoha_ppe_foe_insert_entry(ppe, skb, indev, hash, rx_wlan);
++}
++
++static void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
++				 u16 hash, bool rx_wlan)
++{
++	airoha_ppe_check_rx(dev->priv, skb, skb->dev, hash, rx_wlan);
+ }
+ 
+ void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr)
+@@ -2630,14 +3034,33 @@ int airoha_ppe_init(struct airoha_eth *e
+ 	if (err)
+ 		goto error_flow_table_destroy;
+ 
+-	err = airoha_ppe_debugfs_init(ppe);
++	INIT_LIST_HEAD(&ppe->rx_subflows);
++	INIT_LIST_HEAD(&ppe->rx_gc_pending);
++	INIT_LIST_HEAD(&ppe->sram_unbind_list);
++	INIT_WORK(&ppe->sram_unbind_work, airoha_ppe_sram_unbind_work);
++	INIT_DELAYED_WORK(&ppe->sram_recover, airoha_ppe_sram_recover_work);
++	INIT_DELAYED_WORK(&ppe->rx_gc, airoha_ppe_rx_gc);
++	ppe->bridge_nb.notifier_call = airoha_ppe_bridge_event;
++	err = register_netevent_notifier(&ppe->bridge_nb);
+ 	if (err)
+ 		goto error_l2_flow_table_destroy;
++	ppe->netdev_nb.notifier_call = airoha_ppe_netdev_event;
++	err = register_netdevice_notifier(&ppe->netdev_nb);
++	if (err)
++		goto error_bridge_notifier;
++
++	err = airoha_ppe_debugfs_init(ppe);
++	if (err)
++		goto error_netdev_notifier;
+ 
+ 	WRITE_ONCE(airoha_ppe_active, ppe);
+ 
+ 	return 0;
+ 
++error_netdev_notifier:
++	unregister_netdevice_notifier(&ppe->netdev_nb);
++error_bridge_notifier:
++	unregister_netevent_notifier(&ppe->bridge_nb);
+ error_l2_flow_table_destroy:
+ 	rhashtable_destroy(&ppe->l2_flows);
+ error_flow_table_destroy:
+@@ -2652,13 +3075,23 @@ void airoha_ppe_deinit(struct airoha_eth
+ 
+ 	WRITE_ONCE(airoha_ppe_active, NULL);
+ 
++	spin_lock_bh(&ppe_lock);
++	eth->ppe->stopping = true;
++	airoha_ppe_flush_bridge_dev(eth->ppe, NULL, false);
++	spin_unlock_bh(&ppe_lock);
++	cancel_delayed_work_sync(&eth->ppe->rx_gc);
++	unregister_netdevice_notifier(&eth->ppe->netdev_nb);
++	unregister_netevent_notifier(&eth->ppe->bridge_nb);
++	flush_work(&eth->ppe->sram_unbind_work);
++	cancel_delayed_work_sync(&eth->ppe->sram_recover);
++
+ 	mutex_lock(&flow_offload_mutex);
+ 
+ 	npu = rcu_replace_pointer(eth->npu, NULL,
+ 				  lockdep_is_held(&flow_offload_mutex));
+ 	if (npu) {
+ 		synchronize_rcu();
+-		npu->ops.ppe_deinit(npu);
++		airoha_ppe_npu_deinit(eth->ppe, npu);
+ 		airoha_npu_put(npu);
+ 	}
+ 
+--- a/include/linux/if_bridge.h
++++ b/include/linux/if_bridge.h
+@@ -186,6 +186,29 @@ br_switchdev_fdb_find_port(const struct
+ }
+ #endif
+ 
++#if IS_REACHABLE(CONFIG_BRIDGE)
++/* RX only. Hold rcu_read_lock() across the lookup and use of the port.
++ * The skb must have a linear Ethernet header at skb_mac_header(skb).
++ */
++struct net_device *br_port_get_fdb_dst(const struct net_device *dev,
++				       const struct sk_buff *skb);
++/* Hold RCU across ingress lookup, policy validation and binding. */
++bool br_port_allow_speculative_offload(const struct net_device *in,
++				      const struct net_device *out);
++#else
++static inline struct net_device *
++br_port_get_fdb_dst(const struct net_device *dev, const struct sk_buff *skb)
++{
++	return NULL;
++}
++
++static inline bool br_port_allow_speculative_offload(const struct net_device *in,
++						    const struct net_device *out)
++{
++	return false;
++}
++#endif
++
+ #if IS_ENABLED(CONFIG_BRIDGE)
+ struct net_device *br_fdb_find_port(const struct net_device *br_dev,
+ 				    const unsigned char *addr,
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -430,6 +430,96 @@ static int br_fill_forward_path(struct n
+ 	return 0;
+ }
+ 
++struct net_device *br_port_get_fdb_dst(const struct net_device *dev,
++				       const struct sk_buff *skb)
++{
++	struct net_bridge_port *src, *dst;
++	struct net_bridge_fdb_entry *f;
++	const struct ethhdr *eth;
++
++	if (!dev || !netif_is_bridge_port(dev) || !skb_mac_header_was_set(skb))
++		return NULL;
++	if (skb_mac_header(skb) + ETH_HLEN > skb_tail_pointer(skb))
++		return NULL;
++
++	src = br_port_get_check_rcu(dev);
++	if (!src || !netif_running(dev) || !netif_carrier_ok(dev) ||
++	    READ_ONCE(src->state) != BR_STATE_FORWARDING ||
++	    br_vlan_enabled(src->br->dev) || br_mst_is_enabled(src) ||
++	    (READ_ONCE(src->flags) & BR_MRP_AWARE))
++		return NULL;
++
++	eth = eth_hdr(skb);
++	if (skb_vlan_tag_present(skb) || eth_type_vlan(eth->h_proto) ||
++	    !is_valid_ether_addr(eth->h_source) || !is_valid_ether_addr(eth->h_dest) ||
++	    ether_addr_equal(eth->h_dest, dev->dev_addr))
++		return NULL;
++
++	if (READ_ONCE(src->flags) & BR_PORT_LOCKED) {
++		f = br_fdb_find_rcu(src->br, eth->h_source, 0);
++		if (!f || READ_ONCE(f->dst) != src ||
++		    test_bit(BR_FDB_LOCKED, &f->flags) || test_bit(BR_FDB_LOCAL, &f->flags))
++			return NULL;
++	}
++
++	f = br_fdb_find_rcu(src->br, eth->h_dest, 0);
++	if (!f || test_bit(BR_FDB_LOCAL, &f->flags))
++		return NULL;
++
++	dst = READ_ONCE(f->dst);
++	if (!dst || dst == src || READ_ONCE(dst->state) != BR_STATE_FORWARDING ||
++	    br_mst_is_enabled(dst) || rcu_access_pointer(dst->backup_port) ||
++	    (READ_ONCE(dst->flags) & BR_MRP_AWARE) ||
++	    !netif_carrier_ok(dst->dev) || !netif_running(dst->dev) ||
++	    (READ_ONCE(src->flags) & READ_ONCE(dst->flags) & BR_ISOLATED))
++		return NULL;
++#ifdef CONFIG_NET_SWITCHDEV
++	/* The DSA tagger may still have to set offload_fwd_mark. */
++	if (skb->offload_fwd_mark || (src->hwdom && src->hwdom == dst->hwdom))
++		return NULL;
++#endif
++	return dst->dev;
++}
++EXPORT_SYMBOL_GPL(br_port_get_fdb_dst);
++
++bool br_port_allow_speculative_offload(const struct net_device *in,
++				      const struct net_device *out)
++{
++#ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
++	const struct nf_br_ops *ops = rcu_dereference(nf_br_ops);
++	struct net *net = dev_net(in);
++#endif
++
++	lockdep_assert_in_rcu_read_lock();
++	if (netevent_bridge_policy_pending())
++		return false;
++#ifdef CONFIG_NET_XGRESS
++	if (rcu_access_pointer(in->tcx_ingress) || rcu_access_pointer(out->tcx_egress))
++		return false;
++#endif
++#ifdef CONFIG_NETFILTER_INGRESS
++	if (rcu_access_pointer(in->nf_hooks_ingress))
++		return false;
++#endif
++#ifdef CONFIG_NETFILTER_EGRESS
++	if (rcu_access_pointer(out->nf_hooks_egress))
++		return false;
++#endif
++#ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
++	if (ops) {
++		struct net_bridge_port *p = br_port_get_check_rcu(in);
++
++		return p && !ops->has_filter(p->br);
++	}
++	if (rcu_access_pointer(net->nf.hooks_bridge[NF_BR_PRE_ROUTING]) ||
++	    rcu_access_pointer(net->nf.hooks_bridge[NF_BR_FORWARD]) ||
++	    rcu_access_pointer(net->nf.hooks_bridge[NF_BR_POST_ROUTING]))
++		return false;
++#endif
++	return true;
++}
++EXPORT_SYMBOL_GPL(br_port_allow_speculative_offload);
++
+ static const struct ethtool_ops br_ethtool_ops = {
+ 	.get_drvinfo		 = br_getinfo,
+ 	.get_link		 = ethtool_op_get_link,
+--- a/net/netfilter/nf_flow_table_path.c
++++ b/net/netfilter/nf_flow_table_path.c
+@@ -4,6 +4,7 @@
+ #include <linux/init.h>
+ #include <linux/netlink.h>
+ #include <linux/netfilter.h>
++#include <linux/netfilter_bridge.h>
+ #include <linux/spinlock.h>
+ #include <linux/netfilter/nf_conntrack_common.h>
+ #include <linux/netfilter/nf_tables.h>
+@@ -59,42 +60,33 @@ static bool nft_is_valid_ether_device(co
+ 	return true;
+ }
+ 
+-static u16 nft_flow_offload_get_vlan_id(struct net_bridge_port *port,
+-					struct sk_buff *skb)
+-{
+-	u16 vlan_id = 0;
+-
+-	if (!port || !br_opt_get(port->br, BROPT_VLAN_ENABLED))
+-		return 0;
+-
+-	if (skb_vlan_tag_present(skb))
+-		vlan_id = skb_vlan_tag_get_id(skb);
+-	else
+-		br_vlan_get_pvid_rcu(skb->dev, &vlan_id);
+-
+-	return vlan_id;
+-}
++struct nft_bridge_path {
++	const struct net_device *in;
++	const struct net_device *out;
++	u16 vid;
++	__be16 proto;
++	bool ingress_pcp_dei;
++};
+ 
+-static bool nft_flow_offload_is_bridging(struct sk_buff *skb)
++static bool nft_flow_offload_is_bridging(const struct nft_pktinfo *pkt,
++					 struct nft_bridge_path *bridge)
+ {
+-	struct net_bridge_port *port;
+-	unsigned char *dmac = eth_hdr(skb)->h_dest;
+-	bool bridging = false;
+-	u16 vlan_id;
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++	const struct nf_bridge_info *nf_bridge = nf_bridge_info_get(pkt->skb);
+ 
+-	if (!netif_is_bridge_port(skb->dev))
++	if (!nf_bridge || !nf_bridge->physoutdev)
+ 		return false;
+ 
+-	rcu_read_lock();
+-	port = br_port_get_rcu(skb->dev);
+-	if (port) {
+-		vlan_id = nft_flow_offload_get_vlan_id(port, skb);
+-		if (br_fdb_find_rcu(port->br, dmac, vlan_id))
+-			bridging = true;
+-	}
+-	rcu_read_unlock();
+-
+-	return bridging;
++	bridge->in = nf_bridge_get_physindev(pkt->skb, nft_net(pkt));
++	bridge->out = nf_bridge->physoutdev;
++#ifdef CONFIG_BRIDGE_VLAN_FILTERING
++	bridge->vid = nf_bridge->ingress_tci & VLAN_VID_MASK;
++	bridge->ingress_pcp_dei = nf_bridge->ingress_tci & ~VLAN_VID_MASK;
++#endif
++	return true;
++#else
++	return false;
++#endif
+ }
+ 
+ static int nft_dev_fill_forward_path(struct net_device_path_ctx *ctx,
+@@ -169,24 +161,88 @@ static void nft_flow_keys_init(const str
+ 	}
+ }
+ 
+-static void nft_br_vlan_dev_fill_forward_path(const struct nft_pktinfo *pkt,
+-					      struct net_device_path_ctx *ctx)
++#if IS_REACHABLE(CONFIG_BRIDGE_NETFILTER) && IS_REACHABLE(CONFIG_BRIDGE)
++static bool nft_bridge_vlan_symmetric(const struct net_device *dev, u16 vid,
++				      bool *untagged)
+ {
+-	struct net_bridge_port *port;
+-	u16 vlan_id;
++	struct bridge_vlan_info info;
+ 
+-	rcu_read_lock();
+-	port = br_port_get_rcu(pkt->skb->dev);
+-	if (port) {
+-		vlan_id = nft_flow_offload_get_vlan_id(port, pkt->skb);
+-		if (vlan_id) {
+-			ctx->num_vlans = 1;
+-			ctx->vlan[0].id = vlan_id;
+-			ctx->vlan[0].proto = port->br->vlan_proto;
+-		}
++	if (br_vlan_get_info_rcu(dev, vid, &info))
++		return false;
++	*untagged = info.flags & BRIDGE_VLAN_INFO_UNTAGGED;
++	return *untagged == !!(info.flags & BRIDGE_VLAN_INFO_PVID);
++}
++
++static bool nft_bridge_encap_valid(const struct sk_buff *skb, const struct nft_bridge_path *bridge,
++				   bool untagged)
++{
++	const unsigned char *mac, *network;
++	const struct vlan_ethhdr *veth;
++	int len;
++
++	if (bridge->ingress_pcp_dei || !skb_mac_header_was_set(skb))
++		return false;
++	mac = skb_mac_header(skb);
++	network = skb_network_header(skb);
++	if (network < mac + ETH_HLEN || network > skb_tail_pointer(skb) ||
++	    (skb->protocol != htons(ETH_P_IP) && skb->protocol != htons(ETH_P_IPV6)))
++		return false;
++
++	len = network - mac;
++	if (untagged)
++		return !skb_vlan_tag_present(skb) && len == ETH_HLEN &&
++		       eth_hdr(skb)->h_proto == skb->protocol;
++
++	/* The flow tuple only represents a VID, with no PCP/DEI action. */
++	if (skb_vlan_tag_present(skb))
++		return len == ETH_HLEN && eth_hdr(skb)->h_proto == skb->protocol &&
++		       skb->vlan_proto == bridge->proto && skb_vlan_tag_get(skb) == bridge->vid;
++
++	if (len != VLAN_ETH_HLEN || eth_hdr(skb)->h_proto != bridge->proto)
++		return false;
++	veth = vlan_eth_hdr(skb);
++	return ntohs(veth->h_vlan_TCI) == bridge->vid &&
++	       veth->h_vlan_encapsulated_proto == skb->protocol;
++}
++
++static bool nft_bridge_path_valid(const struct nft_pktinfo *pkt,
++				  struct nft_bridge_path *bridge)
++{
++	struct net_bridge_port *in, *out;
++	struct net_bridge_fdb_entry *f;
++	bool untagged = true;
++	u16 proto;
++
++	if (!bridge->in || bridge->out != pkt->skb->dev || bridge->in == bridge->out)
++		return false;
++	in = br_port_get_rtnl_rcu(bridge->in);
++	out = br_port_get_rtnl_rcu(bridge->out);
++	if (!in || !out || in->br != out->br)
++		return false;
++
++	if (br_vlan_enabled(out->br->dev)) {
++		if (!bridge->vid || br_vlan_get_proto(out->br->dev, &proto) ||
++		    !eth_type_vlan(htons(proto)) ||
++		    !nft_bridge_vlan_symmetric(bridge->in, bridge->vid, &untagged) ||
++		    !nft_bridge_vlan_symmetric(bridge->out, bridge->vid, &untagged))
++			return false;
++		bridge->proto = htons(proto);
++	} else if (bridge->vid) {
++		return false;
+ 	}
+-	rcu_read_unlock();
++
++	if (!nft_bridge_encap_valid(pkt->skb, bridge, untagged))
++		return false;
++	f = br_fdb_find_rcu(out->br, eth_hdr(pkt->skb)->h_dest, bridge->vid);
++	return f && !test_bit(BR_FDB_LOCAL, &f->flags) && READ_ONCE(f->dst) == out;
++}
++#else
++static bool nft_bridge_path_valid(const struct nft_pktinfo *pkt,
++				  struct nft_bridge_path *bridge)
++{
++	return false;
+ }
++#endif
+ 
+ struct nft_forward_info {
+ 	const struct net_device *indev;
+@@ -209,6 +265,7 @@ struct nft_forward_info {
+ static int nft_fill_vlan_passthrough_info(const struct nft_pktinfo *pkt,
+ 					struct nft_forward_info *info)
+ {
++#if IS_REACHABLE(CONFIG_BRIDGE)
+ 	struct net_bridge_port *port;
+ 	int ret = 0;
+ 
+@@ -216,7 +273,7 @@ static int nft_fill_vlan_passthrough_inf
+ 		return 0;
+ 
+ 	rcu_read_lock();
+-	port = br_port_get_rcu(pkt->skb->dev);
++	port = br_port_get_rtnl_rcu(pkt->skb->dev);
+ 	if (port && !br_opt_get(port->br, BROPT_VLAN_ENABLED)) {
+ 		if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX) {
+ 			ret = -ENOENT;
+@@ -229,6 +286,9 @@ static int nft_fill_vlan_passthrough_inf
+ out:
+ 	rcu_read_unlock();
+ 	return ret;
++#else
++	return 0;
++#endif
+ }
+ 
+ static int nft_dev_path_info(const struct net_device_path_stack *stack,
+@@ -356,7 +416,8 @@ static int nft_dev_forward_path(const st
+ 				struct nf_flow_route *route,
+ 				const struct nf_conn *ct,
+ 				enum ip_conntrack_dir dir,
+-				struct nft_flowtable *ft)
++				struct nft_flowtable *ft,
++				const struct nft_bridge_path *bridge)
+ {
+ 	const struct dst_entry *dst = route->tuple[dir].dst;
+ 	struct net_device_path_stack stack;
+@@ -374,8 +435,7 @@ static int nft_dev_forward_path(const st
+ 	memset(ha, 0, sizeof(ha));
+ 	nft_flow_keys_init(ct, dir, &flow);
+ 	ctx.flow = &flow;
+-	if (nft_flow_offload_is_bridging(pkt->skb) &&
+-	    skb_mac_header_was_set(pkt->skb)) {
++	if (bridge) {
+ 		eth = eth_hdr(pkt->skb);
+ 		skb_dir = CTINFO2DIR(skb_get_nfct(pkt->skb) & NFCT_INFOMASK);
+ 		if (skb_dir != dir) {
+@@ -385,14 +445,36 @@ static int nft_dev_forward_path(const st
+ 			memcpy(ha, eth->h_dest, ETH_ALEN);
+ 			memcpy(info.h_source, eth->h_source, ETH_ALEN);
+ 		}
+-		nft_br_vlan_dev_fill_forward_path(pkt, &ctx);
++		if (bridge->vid) {
++			/* The path walker consumes this tag on untagged egress.
++			 * Seed the reverse tuple's encapsulation at the same layer.
++			 */
++			if (!netif_is_bridge_master(ctx.dev))
++				return -ENOENT;
++			info.encap[0].id = bridge->vid;
++			info.encap[0].proto = bridge->proto;
++			info.num_encaps = 1;
++			ctx.num_vlans = 1;
++			ctx.vlan[0].id = bridge->vid;
++			ctx.vlan[0].proto = bridge->proto;
++		}
+ 	}
+ 
+ 	if (nft_dev_fill_forward_path(&ctx, route, dst, ct, dir, ha, &stack) < 0 ||
+-	    nft_fill_vlan_passthrough_info(pkt, &info) < 0 ||
++	    (!bridge && nft_fill_vlan_passthrough_info(pkt, &info) < 0) ||
+ 	    nft_dev_path_info(&stack, &info, ha, &ft->data) < 0)
+ 		return -ENOENT;
+ 
++	if (bridge) {
++		const struct net_device *port = skb_dir == dir ? bridge->out : bridge->in;
++
++		for (i = 0; i < stack.num_paths; i++)
++			if (stack.path[i].dev == port)
++				break;
++		if (i == stack.num_paths)
++			return -ENOENT;
++	}
++
+ 	if (!info.indev || !nft_flowtable_find_dev(info.indev, ft))
+ 		return -ENOENT;
+ 
+@@ -520,12 +602,12 @@ static int nft_flow_route_routing(const
+ 
+ 	if ((route->tuple[dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH ||
+ 	     route->tuple[dir].xmit_type == FLOW_OFFLOAD_XMIT_XFRM) &&
+-	    nft_dev_forward_path(pkt, route, ct, dir, ft) < 0)
++	    nft_dev_forward_path(pkt, route, ct, dir, ft, NULL) < 0)
+ 		goto err_dst_release;
+ 
+ 	if ((route->tuple[!dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH ||
+ 	     route->tuple[!dir].xmit_type == FLOW_OFFLOAD_XMIT_XFRM) &&
+-	    nft_dev_forward_path(pkt, route, ct, !dir, ft) < 0)
++	    nft_dev_forward_path(pkt, route, ct, !dir, ft, NULL) < 0)
+ 		goto err_dst_release;
+ 
+ 	return 0;
+@@ -575,7 +657,8 @@ static int nft_flow_route_bridging(const
+ 				   const struct nf_conn *ct,
+ 				   struct nf_flow_route *route,
+ 				   enum ip_conntrack_dir dir,
+-				   struct nft_flowtable *ft)
++				   struct nft_flowtable *ft,
++				   const struct nft_bridge_path *bridge)
+ {
+ 	int ret;
+ 
+@@ -589,8 +672,8 @@ static int nft_flow_route_bridging(const
+ 
+ 	if (route->tuple[dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH &&
+ 	    route->tuple[!dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH) {
+-		if (nft_dev_forward_path(pkt, route, ct, dir, ft) ||
+-		    nft_dev_forward_path(pkt, route, ct, !dir, ft)) {
++		if (nft_dev_forward_path(pkt, route, ct, dir, ft, bridge) ||
++		    nft_dev_forward_path(pkt, route, ct, !dir, ft, bridge)) {
+ 			ret = -ENOENT;
+ 			goto err_route_dir2;
+ 		}
+@@ -609,8 +692,13 @@ int nft_flow_route(const struct nft_pkti
+ 		   struct nf_flow_route *route, enum ip_conntrack_dir dir,
+ 		   struct nft_flowtable *ft)
+ {
+-	if (nft_flow_offload_is_bridging(pkt->skb))
+-		return nft_flow_route_bridging(pkt, ct, route, dir, ft);
++	struct nft_bridge_path bridge = {};
++
++	if (nft_flow_offload_is_bridging(pkt, &bridge)) {
++		if (!nft_bridge_path_valid(pkt, &bridge))
++			return -ENOENT;
++		return nft_flow_route_bridging(pkt, ct, route, dir, ft, &bridge);
++	}
+ 
+ 	return nft_flow_route_routing(pkt, ct, route, dir, ft);
+ }
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -297,6 +297,9 @@ struct nf_bridge_info {
+ 	u8			sabotage_in_done:1;
+ 	__u16			frag_max_size;
+ 	int			physinif;
++#ifdef CONFIG_BRIDGE_VLAN_FILTERING
++	u16			ingress_tci;
++#endif
+ 
+ 	/* always valid & non-NULL from FORWARD on, for physdev match */
+ 	struct net_device	*physoutdev;
+--- a/include/net/netevent.h
++++ b/include/net/netevent.h
+@@ -2,6 +2,8 @@
+ #ifndef _NET_EVENT_H
+ #define _NET_EVENT_H
+ 
++#include <linux/types.h>
++
+ /*
+  *	Generic netevent notifiers
+  *
+@@ -14,6 +16,13 @@
+ 
+ struct dst_entry;
+ struct neighbour;
++struct net_device;
++
++struct netevent_bridge_path {
++	const struct net_device *dev;
++	const unsigned char *addr;
++	bool policy;
++};
+ struct notifier_block ;
+ 
+ struct netevent_redirect {
+@@ -30,10 +39,24 @@ enum netevent_notif_type {
+ 	NETEVENT_IPV4_MPATH_HASH_UPDATE, /* arg is struct net ptr */
+ 	NETEVENT_IPV6_MPATH_HASH_UPDATE, /* arg is struct net ptr */
+ 	NETEVENT_IPV4_FWD_UPDATE_PRIORITY_UPDATE, /* arg is struct net ptr */
++	NETEVENT_BRIDGE_PATH_CHANGE,	/* arg is struct netevent_bridge_path ptr */
+ };
+ 
+ int register_netevent_notifier(struct notifier_block *nb);
+ int unregister_netevent_notifier(struct notifier_block *nb);
+ int call_netevent_notifiers(unsigned long val, void *v);
+ 
++/* Publish after the change. A NULL address invalidates paths using dev. */
++static inline void netevent_bridge_path_change(const struct net_device *dev,
++					       const unsigned char *addr)
++{
++	struct netevent_bridge_path change = { .dev = dev, .addr = addr };
++
++	call_netevent_notifiers(NETEVENT_BRIDGE_PATH_CHANGE, &change);
++}
++
++void netevent_bridge_policy_begin(const struct net_device *dev);
++void netevent_bridge_policy_end(void);
++bool netevent_bridge_policy_pending(void);
++
+ #endif
+--- a/net/bridge/br_fdb.c
++++ b/net/bridge/br_fdb.c
+@@ -182,6 +182,8 @@ static void fdb_notify(struct net_bridge
+ 	struct sk_buff *skb;
+ 	int err = -ENOBUFS;
+ 
++	if (!fdb->key.vlan_id)
++		netevent_bridge_path_change(br->dev, fdb->key.addr.addr);
+ 	if (swdev_notify)
+ 		br_switchdev_fdb_notify(br, fdb, type);
+ 
+--- a/net/bridge/br_if.c
++++ b/net/bridge/br_if.c
+@@ -206,6 +206,7 @@ int nbp_backup_change(struct net_bridge_
+ 	if (backup_p)
+ 		backup_p->backup_redirected_cnt++;
+ 	rcu_assign_pointer(p->backup_port, backup_p);
++	netevent_bridge_path_change(p->dev, NULL);
+ 
+ 	return 0;
+ }
+@@ -762,6 +763,9 @@ void br_port_flags_change(struct net_bri
+ {
+ 	struct net_bridge *br = p->br;
+ 
++	if (mask & (BR_PORT_LOCKED | BR_ISOLATED))
++		netevent_bridge_path_change(p->dev, NULL);
++
+ 	if (mask & BR_AUTO_MASK)
+ 		nbp_update_port_count(br);
+ 
+--- a/net/bridge/br_input.c
++++ b/net/bridge/br_input.c
+@@ -86,6 +86,9 @@ int br_handle_frame_finish(struct net *n
+ 	struct net_bridge_vlan *vlan;
+ 	struct net_bridge *br;
+ 	bool promisc;
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && defined(CONFIG_BRIDGE_VLAN_FILTERING)
++	u16 ingress_tci = skb_vlan_tag_present(skb) ? skb_vlan_tag_get(skb) : 0;
++#endif
+ 	u16 vid = 0;
+ 	u8 state;
+ 
+@@ -111,6 +114,16 @@ int br_handle_frame_finish(struct net *n
+ 				&state, &vlan))
+ 		goto out;
+ 
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && defined(CONFIG_BRIDGE_VLAN_FILTERING)
++	/* Admission can also pull an inline tag into skb metadata. Keep its
++	 * PCP/DEI and use the admitted VID, including an assigned PVID.
++	 */
++	if (!ingress_tci && skb_vlan_tag_present(skb))
++		ingress_tci = skb_vlan_tag_get(skb);
++	BR_INPUT_SKB_CB(skb)->ingress_tci = (ingress_tci & ~VLAN_VID_MASK) |
++					    (vid & VLAN_VID_MASK);
++#endif
++
+ 	if (p->flags & BR_PORT_LOCKED) {
+ 		struct net_bridge_fdb_entry *fdb_src =
+ 			br_fdb_find_rcu(br, eth_hdr(skb)->h_source, vid);
+--- a/net/bridge/br_mrp.c
++++ b/net/bridge/br_mrp.c
+@@ -519,6 +519,7 @@ int br_mrp_add(struct net_bridge *br, st
+ 	p->state = BR_STATE_FORWARDING;
+ 	p->flags |= BR_MRP_AWARE;
+ 	spin_unlock_bh(&br->lock);
++	netevent_bridge_path_change(p->dev, NULL);
+ 	rcu_assign_pointer(mrp->p_port, p);
+ 
+ 	p = br_mrp_get_port(br, instance->s_ifindex);
+@@ -526,6 +527,7 @@ int br_mrp_add(struct net_bridge *br, st
+ 	p->state = BR_STATE_FORWARDING;
+ 	p->flags |= BR_MRP_AWARE;
+ 	spin_unlock_bh(&br->lock);
++	netevent_bridge_path_change(p->dev, NULL);
+ 	rcu_assign_pointer(mrp->s_port, p);
+ 
+ 	if (hlist_empty(&br->mrp_list))
+@@ -802,6 +804,7 @@ int br_mrp_set_in_role(struct net_bridge
+ 	p->state = BR_STATE_FORWARDING;
+ 	p->flags |= BR_MRP_AWARE;
+ 	spin_unlock_bh(&br->lock);
++	netevent_bridge_path_change(p->dev, NULL);
+ 	rcu_assign_pointer(mrp->i_port, p);
+ 
+ 	mrp->in_role = role->in_role;
+--- a/net/bridge/br_mst.c
++++ b/net/bridge/br_mst.c
+@@ -240,6 +240,7 @@ int br_mst_set_enabled(struct net_bridge
+ 		static_branch_dec(&br_mst_used);
+ 
+ 	br_opt_toggle(br, BROPT_MST_ENABLED, on);
++	netevent_bridge_path_change(br->dev, NULL);
+ 	return 0;
+ }
+ 
+--- a/net/bridge/br_netfilter_hooks.c
++++ b/net/bridge/br_netfilter_hooks.c
+@@ -693,6 +693,12 @@ static unsigned int br_nf_forward_ip(str
+ 	if (!parent)
+ 		return NF_DROP_REASON(skb, SKB_DROP_REASON_DEV_READY, 0);
+ 
++#ifdef CONFIG_BRIDGE_VLAN_FILTERING
++	/* Egress may already have stripped the tag. IP validation will
++	 * overwrite the bridge control block.
++	 */
++	nf_bridge->ingress_tci = BR_INPUT_SKB_CB(skb)->ingress_tci;
++#endif
+ 	nf_bridge_pull_encap_header(skb);
+ 
+ 	if (skb->pkt_type == PACKET_OTHERHOST) {
+@@ -1044,7 +1050,45 @@ static int br_nf_dev_xmit(struct sk_buff
+ 	return 0;
+ }
+ 
++/* The bridge shim itself also registers ip_sabotage_in at IP prerouting.
++ * Only these exact callbacks may be skipped when looking for policy.
++ */
++static bool br_nf_has_hook(const struct nf_hook_entries *hooks, nf_hookfn *shim)
++{
++	return hooks && (hooks->num_hook_entries != 1 ||
++			 READ_ONCE(hooks->hooks[0].hook) != shim);
++}
++
++static bool br_nf_has_ip_filter(struct nf_hook_entries __rcu * const *hooks)
++{
++	return br_nf_has_hook(rcu_dereference(hooks[NF_INET_PRE_ROUTING]), ip_sabotage_in) ||
++	       rcu_access_pointer(hooks[NF_INET_FORWARD]) ||
++	       rcu_access_pointer(hooks[NF_INET_POST_ROUTING]);
++}
++
++static bool br_nf_has_filter(const struct net_bridge *br)
++{
++	struct net *net = dev_net(br->dev);
++	struct brnf_net *brnet = net_generic(net, brnf_net_id);
++	struct nf_hook_entries __rcu **h = net->nf.hooks_bridge;
++
++	if (br_nf_has_hook(rcu_dereference(h[NF_BR_PRE_ROUTING]), br_nf_pre_routing) ||
++	    br_nf_has_hook(rcu_dereference(h[NF_BR_FORWARD]), br_nf_forward) ||
++	    br_nf_has_hook(rcu_dereference(h[NF_BR_POST_ROUTING]), br_nf_post_routing))
++		return true;
++#ifdef CONFIG_NETFILTER_FAMILY_ARP
++	if ((READ_ONCE(brnet->call_arptables) || br_opt_get(br, BROPT_NF_CALL_ARPTABLES)) &&
++	    rcu_access_pointer(net->nf.hooks_arp[NF_ARP_FORWARD]))
++		return true;
++#endif
++	return ((READ_ONCE(brnet->call_iptables) || br_opt_get(br, BROPT_NF_CALL_IPTABLES)) &&
++		br_nf_has_ip_filter(net->nf.hooks_ipv4)) ||
++	       ((READ_ONCE(brnet->call_ip6tables) || br_opt_get(br, BROPT_NF_CALL_IP6TABLES)) &&
++		br_nf_has_ip_filter(net->nf.hooks_ipv6));
++}
++
+ static const struct nf_br_ops br_ops = {
++	.has_filter =		br_nf_has_filter,
+ 	.br_dev_xmit_hook =	br_nf_dev_xmit,
+ };
+ 
+@@ -1180,10 +1224,14 @@ int brnf_sysctl_call_tables(const struct
+ {
+ 	int ret;
+ 
++	if (write)
++		netevent_bridge_policy_begin(NULL);
+ 	ret = proc_dointvec(ctl, write, buffer, lenp, ppos);
+-
+-	if (write && *(int *)(ctl->data))
+-		*(int *)(ctl->data) = 1;
++	if (write) {
++		if (!ret && READ_ONCE(*(int *)ctl->data))
++			WRITE_ONCE(*(int *)ctl->data, 1);
++		netevent_bridge_policy_end();
++	}
+ 	return ret;
+ }
+ 
+@@ -1331,6 +1379,7 @@ static int __init br_netfilter_init(void
+ static void __exit br_netfilter_fini(void)
+ {
+ 	RCU_INIT_POINTER(nf_br_ops, NULL);
++	synchronize_rcu();
+ 	unregister_netdevice_notifier(&brnf_notifier);
+ 	unregister_pernet_subsys(&brnf_net_ops);
+ }
+--- a/net/bridge/br_private.h
++++ b/net/bridge/br_private.h
+@@ -11,6 +11,7 @@
+ 
+ #include <linux/netdevice.h>
+ #include <linux/if_bridge.h>
++#include <net/netevent.h>
+ #include <linux/netpoll.h>
+ #include <linux/u64_stats_sync.h>
+ #include <net/route.h>
+@@ -591,6 +592,9 @@ struct br_input_skb_cb {
+ 	struct net_device *brdev;
+ 
+ 	u16 frag_max_size;
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && defined(CONFIG_BRIDGE_VLAN_FILTERING)
++	u16 ingress_tci;
++#endif
+ #ifdef CONFIG_BRIDGE_IGMP_SNOOPING
+ 	u8 igmp;
+ 	u8 mrouters_only:1;
+@@ -1991,6 +1995,7 @@ static inline void br_mst_uninit(struct
+ #endif
+ 
+ struct nf_br_ops {
++	bool (*has_filter)(const struct net_bridge *br);
+ 	int (*br_dev_xmit_hook)(struct sk_buff *skb);
+ };
+ extern const struct nf_br_ops __rcu *nf_br_ops;
+--- a/net/bridge/br_stp.c
++++ b/net/bridge/br_stp.c
+@@ -42,7 +42,9 @@ void br_set_state(struct net_bridge_port
+ 	if (p->flags & BR_MRP_AWARE)
+ 		return;
+ 
+-	p->state = state;
++	WRITE_ONCE(p->state, state);
++	if (state != BR_STATE_FORWARDING)
++		netevent_bridge_path_change(p->dev, NULL);
+ 	if (br_opt_get(p->br, BROPT_MST_ENABLED)) {
+ 		err = br_mst_set_state(p, 0, state, NULL);
+ 		if (err)
+--- a/net/bridge/br_switchdev.c
++++ b/net/bridge/br_switchdev.c
+@@ -315,6 +315,7 @@ static int nbp_switchdev_add(struct net_
+ 	err = nbp_switchdev_hwdom_set(p);
+ 	if (err)
+ 		return err;
++	netevent_bridge_path_change(p->dev, NULL);
+ 
+ 	if (tx_fwd_offload) {
+ 		p->flags |= BR_TX_FWD_OFFLOAD;
+--- a/net/bridge/br_vlan.c
++++ b/net/bridge/br_vlan.c
+@@ -901,10 +901,12 @@ int br_vlan_filter_toggle(struct net_bri
+ 		return 0;
+ 
+ 	br_opt_toggle(br, BROPT_VLAN_ENABLED, !!val);
++	netevent_bridge_path_change(br->dev, NULL);
+ 
+ 	err = switchdev_port_attr_set(br->dev, &attr, extack);
+ 	if (err && err != -EOPNOTSUPP) {
+ 		br_opt_toggle(br, BROPT_VLAN_ENABLED, !val);
++		netevent_bridge_path_change(br->dev, NULL);
+ 		return err;
+ 	}
+ 
+--- a/include/net/tcx.h
++++ b/include/net/tcx.h
+@@ -6,6 +6,7 @@
+ #include <linux/bpf.h>
+ #include <linux/bpf_mprog.h>
+ 
++#include <net/netevent.h>
+ #include <net/sch_generic.h>
+ 
+ struct mini_Qdisc;
+@@ -58,10 +59,14 @@ tcx_entry_update(struct net_device *dev,
+ 		 bool ingress)
+ {
+ 	ASSERT_RTNL();
++	if (entry)
++		netevent_bridge_policy_begin(dev);
+ 	if (ingress)
+ 		rcu_assign_pointer(dev->tcx_ingress, entry);
+ 	else
+ 		rcu_assign_pointer(dev->tcx_egress, entry);
++	if (entry)
++		netevent_bridge_policy_end();
+ }
+ 
+ static inline struct bpf_mprog_entry *
+--- a/net/bridge/br.c
++++ b/net/bridge/br.c
+@@ -389,6 +389,8 @@ void br_boolopt_multi_get(const struct n
+ void br_opt_toggle(struct net_bridge *br, enum net_bridge_opts opt, bool on)
+ {
+ 	bool cur = !!br_opt_get(br, opt);
++	bool policy = opt == BROPT_NF_CALL_IPTABLES || opt == BROPT_NF_CALL_IP6TABLES ||
++		      opt == BROPT_NF_CALL_ARPTABLES;
+ 
+ 	br_debug(br, "toggle option: %d state: %d -> %d\n",
+ 		 opt, cur, on);
+@@ -396,10 +398,14 @@ void br_opt_toggle(struct net_bridge *br
+ 	if (cur == on)
+ 		return;
+ 
++	if (policy)
++		netevent_bridge_policy_begin(br->dev);
+ 	if (on)
+ 		set_bit(opt, &br->options);
+ 	else
+ 		clear_bit(opt, &br->options);
++	if (policy)
++		netevent_bridge_policy_end();
+ }
+ 
+ static void __net_exit br_net_exit_rtnl(struct net *net,
+--- a/net/core/netevent.c
++++ b/net/core/netevent.c
+@@ -15,6 +15,31 @@
+ #include <net/netevent.h>
+ 
+ static ATOMIC_NOTIFIER_HEAD(netevent_notif_chain);
++static atomic_t bridge_policy_writers = ATOMIC_INIT(0);
++
++/* Bracket publication so no RX lookup can bind between revocation and the
++ * new policy becoming visible. Writers in different namespaces may overlap.
++ */
++void netevent_bridge_policy_begin(const struct net_device *dev)
++{
++	struct netevent_bridge_path change = { .dev = dev, .policy = true };
++
++	atomic_inc(&bridge_policy_writers);
++	call_netevent_notifiers(NETEVENT_BRIDGE_PATH_CHANGE, &change);
++}
++EXPORT_SYMBOL_GPL(netevent_bridge_policy_begin);
++
++void netevent_bridge_policy_end(void)
++{
++	atomic_dec_return_release(&bridge_policy_writers);
++}
++EXPORT_SYMBOL_GPL(netevent_bridge_policy_end);
++
++bool netevent_bridge_policy_pending(void)
++{
++	return atomic_read_acquire(&bridge_policy_writers) != 0;
++}
++EXPORT_SYMBOL_GPL(netevent_bridge_policy_pending);
+ 
+ /**
+  *	register_netevent_notifier - register a netevent notifier block
+--- a/net/netfilter/core.c
++++ b/net/netfilter/core.c
+@@ -16,6 +16,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/if.h>
+ #include <linux/netdevice.h>
++#include <linux/netfilter_arp.h>
+ #include <linux/netfilter_ipv6.h>
+ #include <linux/inetdevice.h>
+ #include <linux/proc_fs.h>
+@@ -23,6 +24,7 @@
+ #include <linux/mm.h>
+ #include <linux/rcupdate.h>
+ #include <net/net_namespace.h>
++#include <net/netevent.h>
+ #include <net/netfilter/nf_queue.h>
+ #include <net/sock.h>
+ 
+@@ -390,6 +392,25 @@ static void nf_static_key_dec(const stru
+ #endif
+ }
+ 
++static bool nf_bridge_path_hook(int pf, unsigned int hook)
++{
++	switch (pf) {
++	case NFPROTO_INET:
++		return hook == NF_INET_INGRESS;
++	case NFPROTO_NETDEV:
++		return true;
++	case NFPROTO_IPV4:
++	case NFPROTO_IPV6:
++	case NFPROTO_BRIDGE:
++		return hook == NF_INET_PRE_ROUTING || hook == NF_INET_FORWARD ||
++		       hook == NF_INET_POST_ROUTING;
++	case NFPROTO_ARP:
++		return hook == NF_ARP_FORWARD;
++	default:
++		return false;
++	}
++}
++
+ static int __nf_register_net_hook(struct net *net, int pf,
+ 				  const struct nf_hook_ops *reg)
+ {
+@@ -432,8 +453,15 @@ static int __nf_register_net_hook(struct
+ 	new_hooks = nf_hook_entries_grow(p, reg);
+ 
+ 	if (!IS_ERR(new_hooks)) {
++		bool policy = nf_bridge_path_hook(pf, reg->hooknum);
++
+ 		hooks_validate(new_hooks);
++		if (policy)
++			netevent_bridge_policy_begin(pf == NFPROTO_NETDEV || pf == NFPROTO_INET ?
++						    reg->dev : NULL);
+ 		rcu_assign_pointer(*pp, new_hooks);
++		if (policy)
++			netevent_bridge_policy_end();
+ 	}
+ 
+ 	mutex_unlock(&nf_hook_mutex);
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -629,6 +629,24 @@ int airoha_npu_wait_recovery(struct airo
+ }
+ EXPORT_SYMBOL_GPL(airoha_npu_wait_recovery);
+ 
++/* A recovery error can outlive the request. At teardown, wait only while
++ * the firmware can still use the DMA address from a submitted mailbox.
++ */
++void airoha_npu_drain_mbox(struct airoha_npu *npu)
++{
++	struct airoha_npu_core *core = &npu->cores[0];
++	bool pending;
++
++	do {
++		spin_lock_bh(&core->lock);
++		pending = core->mbox_pending && airoha_npu_check_mbox(npu);
++		spin_unlock_bh(&core->lock);
++		if (pending)
++			msleep(20);
++	} while (pending);
++}
++EXPORT_SYMBOL_GPL(airoha_npu_drain_mbox);
++
+ static void airoha_npu_wdt_work(struct work_struct *work)
+ {
+ 	struct airoha_npu_core *core;
+@@ -748,35 +766,24 @@ static int airoha_npu_foe_commit_entry(s
+ 				       dma_addr_t foe_addr,
+ 				       u32 entry_size, u32 hash, bool ppe2)
+ {
+-	struct ppe_mbox_data *ppe_data;
++	struct ppe_mbox_data ppe_data = {};
+ 	int err;
+ 
+-	ppe_data = kzalloc(sizeof(*ppe_data), GFP_ATOMIC);
+-	if (!ppe_data)
+-		return -ENOMEM;
+-
+-	ppe_data->func_type = NPU_OP_SET;
+-	ppe_data->func_id = PPE_FUNC_SET_WAIT_API;
+-	ppe_data->set_info.data = foe_addr;
+-	ppe_data->set_info.size = entry_size;
+-	ppe_data->set_info.func_id = ppe2 ? PPE2_SRAM_SET_ENTRY
+-					  : PPE_SRAM_SET_ENTRY;
++	ppe_data.func_type = NPU_OP_SET;
++	ppe_data.func_id = PPE_FUNC_SET_WAIT_API;
++	ppe_data.set_info.data = foe_addr;
++	ppe_data.set_info.size = entry_size;
++	ppe_data.set_info.func_id = ppe2 ? PPE2_SRAM_SET_ENTRY : PPE_SRAM_SET_ENTRY;
+ 
+-	err = airoha_npu_send_msg(npu, NPU_FUNC_PPE, ppe_data,
+-				  sizeof(*ppe_data));
++	err = airoha_npu_send_msg(npu, NPU_FUNC_PPE, &ppe_data, sizeof(ppe_data));
+ 	if (err)
+-		goto out;
+-
+-	ppe_data->set_info.func_id = PPE_SRAM_SET_VAL;
+-	ppe_data->set_info.data = hash;
+-	ppe_data->set_info.size = sizeof(u32);
++		return err;
+ 
+-	err = airoha_npu_send_msg(npu, NPU_FUNC_PPE, ppe_data,
+-				  sizeof(*ppe_data));
+-out:
+-	kfree(ppe_data);
++	ppe_data.set_info.func_id = PPE_SRAM_SET_VAL;
++	ppe_data.set_info.data = hash;
++	ppe_data.set_info.size = sizeof(u32);
+ 
+-	return err;
++	return airoha_npu_send_msg(npu, NPU_FUNC_PPE, &ppe_data, sizeof(ppe_data));
+ }
+ 
+ static int airoha_npu_ppe_stats_setup(struct airoha_npu *npu,
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -239,6 +239,7 @@ struct airoha_npu *airoha_npu_get(struct
+ void airoha_npu_put(struct airoha_npu *npu);
+ int airoha_npu_recover(struct airoha_npu *npu);
+ int airoha_npu_wait_recovery(struct airoha_npu *npu);
++void airoha_npu_drain_mbox(struct airoha_npu *npu);
+ int airoha_npu_wlan_send_msg_wait(struct airoha_npu *npu, int ifindex,
+ 				  enum airoha_npu_wlan_set_cmd cmd,
+ 				  const void *data, int data_len,
+@@ -315,6 +316,10 @@ static inline int airoha_npu_wait_recove
+ 	return -EOPNOTSUPP;
+ }
+ 
++static inline void airoha_npu_drain_mbox(struct airoha_npu *npu)
++{
++}
++
+ static inline int
+ airoha_npu_wlan_send_msg_wait(struct airoha_npu *npu, int ifindex,
+ 			      enum airoha_npu_wlan_set_cmd cmd, const void *data,
