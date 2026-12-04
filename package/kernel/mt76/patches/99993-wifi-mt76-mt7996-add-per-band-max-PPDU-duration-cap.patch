@@ -1,0 +1,298 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: add per-band max PPDU duration cap
+
+Gemtek XR1710G's MT7977 6 GHz front-end exhibits intra-PPDU EVM droop
+beyond ~750 us across stock, MediaTek SDK, and upstream WM/DSP firmwares,
+causing rate control to suffer high PER (20-50%) on full-length 5480 us
+EHT320 PPDUs.
+
+Add MT7996 per-band max PPDU duration registers (MT_AGG_HEPDR,
+MT_AGG_WPDR, MT_AGG_PLRPDR) and helpers invoked during band MAC
+initialization and after L1 SER so an active cap survives both L1 and
+full resets. Restrict all MMIO and debugfs access strictly to MT7996,
+perform zero MMIO when a band has no active override, serialize baseline
+capture/apply/restore under agg_pdr_lock, preserve PLRPDR[31:16] on both
+apply and restore, and capture a fresh firmware baseline only on fresh
+MAC initialization.
+
+Default Band 2 (6 GHz) to 650 us strictly on gemtek,xr1710g-ubi while
+leaving all other boards untouched, and expose a debugfs "max_ppdu_us"
+knob ("<band> <us>", 0 or 200-5480, strict kstrtouint parsing) for
+runtime inspection and override.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -39,6 +39,97 @@ mt7996_implicit_txbf_get(void *data, u64
+ DEFINE_DEBUGFS_ATTRIBUTE(fops_implicit_txbf, mt7996_implicit_txbf_get,
+ 			 mt7996_implicit_txbf_set, "%lld\n");
+ 
++static ssize_t
++mt7996_max_ppdu_us_read(struct file *file, char __user *user_buf,
++			size_t count, loff_t *ppos)
++{
++	struct mt7996_dev *dev = file->private_data;
++	char buf[64];
++	int i, len = 0;
++
++	spin_lock_bh(&dev->agg_pdr_lock);
++	for (i = MT_BAND0; i < __MT_MAX_BAND; i++) {
++		if (!mt7996_band_valid(dev, i))
++			continue;
++		len += scnprintf(buf + len, sizeof(buf) - len,
++				 "band%d: %u\n", i, dev->max_ppdu_us[i]);
++	}
++	spin_unlock_bh(&dev->agg_pdr_lock);
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t
++mt7996_max_ppdu_us_write(struct file *file, const char __user *user_buf,
++			 size_t count, loff_t *ppos)
++{
++	struct mt7996_dev *dev = file->private_data;
++	struct mt7996_phy *phy;
++	char buf[32], *p, *tok_band, *tok_us;
++	unsigned int band, us;
++	int ret;
++
++	if (count == 0 || count >= sizeof(buf))
++		return -EINVAL;
++
++	if (copy_from_user(buf, user_buf, count))
++		return -EFAULT;
++
++	if (memchr(buf, '\0', count))
++		return -EINVAL;
++
++	buf[count] = '\0';
++	p = strim(buf);
++	tok_band = strsep(&p, " \t");
++	if (!tok_band || !*tok_band || !p)
++		return -EINVAL;
++
++	p = skip_spaces(p);
++	tok_us = strsep(&p, " \t");
++	if (!tok_us || !*tok_us || p)
++		return -EINVAL;
++
++	ret = kstrtouint(tok_band, 10, &band);
++	if (ret)
++		return ret;
++
++	ret = kstrtouint(tok_us, 10, &us);
++	if (ret)
++		return ret;
++
++	if (band >= __MT_MAX_BAND || !mt7996_band_valid(dev, band))
++		return -EINVAL;
++
++	if (us != 0 &&
++	    (us < MT7996_MAX_PPDU_US_MIN || us > MT7996_MAX_PPDU_US_MAX))
++		return -EINVAL;
++
++	mutex_lock(&dev->mt76.mutex);
++	phy = __mt7996_phy(dev, band);
++	if (test_bit(MT76_MCU_RESET, &dev->mphy.state) ||
++	    test_bit(MT76_RESET, &dev->mphy.state) ||
++	    (phy && test_bit(MT76_RESET, &phy->mt76->state))) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	ret = mt7996_mac_set_max_ppdu(dev, band, us);
++	if (!ret)
++		ret = count;
++out:
++	mutex_unlock(&dev->mt76.mutex);
++
++	return ret;
++}
++
++static const struct file_operations fops_max_ppdu_us = {
++	.read = mt7996_max_ppdu_us_read,
++	.write = mt7996_max_ppdu_us_write,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
+ /* test knob of system error recovery */
+ static ssize_t
+ mt7996_sys_recovery_set(struct file *file, const char __user *user_buf,
+@@ -1074,6 +1165,9 @@ int mt7996_init_debugfs(struct mt7996_de
+ 			    &mt7996_fw_util_wa_fops);
+ 	debugfs_create_file("implicit_txbf", 0600, dir, dev,
+ 			    &fops_implicit_txbf);
++	if (is_mt7996(&dev->mt76))
++		debugfs_create_file("max_ppdu_us", 0600, dir, dev,
++				    &fops_max_ppdu_us);
+ 	debugfs_create_devm_seqfile(dev->mt76.dev, "twt_stats", dir,
+ 				    mt7996_twt_stats);
+ 	debugfs_create_file("rf_regval", 0600, dir, dev, &fops_rf_regval);
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -666,6 +666,83 @@ mt7996_mac_init_band(struct mt7996_dev *
+ 
+ 	if (!is_mt7996(&dev->mt76))
+ 		mt7996_mcu_set_bssid_mapping_addr(&dev->mt76, band);
++
++	mt7996_mac_apply_max_ppdu(dev, band, true);
++}
++
++static void
++__mt7996_mac_apply_max_ppdu(struct mt7996_dev *dev, u8 band, bool reinit)
++{
++	u16 us;
++
++	if (reinit) {
++		dev->agg_pdr[band].active = false;
++		dev->agg_pdr[band].ready = true;
++	} else if (!dev->agg_pdr[band].ready) {
++		return;
++	}
++
++	us = dev->max_ppdu_us[band];
++	if (!us) {
++		if (dev->agg_pdr[band].active) {
++			mt76_wr(dev, MT_AGG_HEPDR(band), dev->agg_pdr[band].hepdr);
++			mt76_wr(dev, MT_AGG_WPDR(band), dev->agg_pdr[band].wpdr);
++			mt76_rmw(dev, MT_AGG_PLRPDR(band), MT_AGG_PDR_TIME_MASK,
++				 FIELD_PREP(MT_AGG_PDR_TIME_MASK,
++					    dev->agg_pdr[band].plrpdr));
++			dev->agg_pdr[band].active = false;
++		}
++		return;
++	}
++
++	if (!dev->agg_pdr[band].active) {
++		dev->agg_pdr[band].hepdr = mt76_rr(dev, MT_AGG_HEPDR(band));
++		dev->agg_pdr[band].wpdr = mt76_rr(dev, MT_AGG_WPDR(band));
++		dev->agg_pdr[band].plrpdr =
++			FIELD_GET(MT_AGG_PDR_TIME_MASK,
++				  mt76_rr(dev, MT_AGG_PLRPDR(band)));
++		dev->agg_pdr[band].active = true;
++	}
++
++	{
++		u32 val = FIELD_PREP(MT_AGG_PDR_TIME_HI_MASK, us) |
++			  FIELD_PREP(MT_AGG_PDR_TIME_MASK, us);
++
++		mt76_wr(dev, MT_AGG_HEPDR(band), val);
++		mt76_wr(dev, MT_AGG_WPDR(band), val);
++		mt76_rmw(dev, MT_AGG_PLRPDR(band), MT_AGG_PDR_TIME_MASK,
++			 FIELD_PREP(MT_AGG_PDR_TIME_MASK, us));
++	}
++}
++
++void mt7996_mac_apply_max_ppdu(struct mt7996_dev *dev, u8 band, bool reinit)
++{
++	if (!is_mt7996(&dev->mt76) || band >= __MT_MAX_BAND ||
++	    !mt7996_band_valid(dev, band))
++		return;
++
++	spin_lock_bh(&dev->agg_pdr_lock);
++	__mt7996_mac_apply_max_ppdu(dev, band, reinit);
++	spin_unlock_bh(&dev->agg_pdr_lock);
++}
++
++int mt7996_mac_set_max_ppdu(struct mt7996_dev *dev, u8 band, u16 us)
++{
++	if (!is_mt7996(&dev->mt76))
++		return -EOPNOTSUPP;
++	if (band >= __MT_MAX_BAND || !mt7996_band_valid(dev, band))
++		return -EINVAL;
++
++	spin_lock_bh(&dev->agg_pdr_lock);
++	if (!dev->agg_pdr[band].ready) {
++		spin_unlock_bh(&dev->agg_pdr_lock);
++		return -EAGAIN;
++	}
++	dev->max_ppdu_us[band] = us;
++	__mt7996_mac_apply_max_ppdu(dev, band, false);
++	spin_unlock_bh(&dev->agg_pdr_lock);
++
++	return 0;
+ }
+ 
+ static void mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
+@@ -1499,11 +1576,20 @@ static int mt7996_init_hardware(struct m
+ 	for (idx = 0; idx < ARRAY_SIZE(dev->wed_rro.page_map); idx++)
+ 		INIT_LIST_HEAD(&dev->wed_rro.page_map[idx]);
+ 	spin_lock_init(&dev->wed_rro.lock);
++	spin_lock_init(&dev->agg_pdr_lock);
+ 
+ 	ret = mt7996_variant_type_init(dev);
+ 	if (ret)
+ 		return ret;
+ 
++	/* Gemtek XR1710G MT7977 6 GHz eFEM exhibits intra-PPDU EVM droop beyond
++	 * ~750 us; cap Band 2 max PPDU duration to keep high-order EHT rates
++	 * stable while allowing runtime override via debugfs.
++	 */
++	if (is_mt7996(&dev->mt76) &&
++	    of_machine_is_compatible("gemtek,xr1710g-ubi"))
++		dev->max_ppdu_us[MT_BAND2] = 650;
++
+ 	dev->dma_init_started = true;
+ 	ret = mt7996_dma_init(dev);
+ 	if (ret)
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2780,6 +2780,8 @@ void mt7996_mac_reset_work(struct work_s
+ 
+ out:
+ 	if (!ret) {
++		for (i = MT_BAND0; i <= MT_BAND2; i++)
++			mt7996_mac_apply_max_ppdu(dev, i, false);
+ 		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+ 		mt7996_for_each_phy(dev, phy)
+ 			clear_bit(MT76_RESET, &phy->mt76->state);
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -606,8 +606,21 @@ struct mt7996_dev {
+ 	} var;
+ 
+ 	bool vow_atf_en;
++
++	u16 max_ppdu_us[__MT_MAX_BAND];
++	spinlock_t agg_pdr_lock;
++	struct {
++		u32 hepdr;
++		u32 wpdr;
++		u16 plrpdr;
++		bool ready;
++		bool active;
++	} agg_pdr[__MT_MAX_BAND];
+ };
+ 
++#define MT7996_MAX_PPDU_US_MIN		200
++#define MT7996_MAX_PPDU_US_MAX		5480
++
+ enum {
+ 	WFDMA0 = 0x0,
+ 	WFDMA1,
+@@ -1009,6 +1022,8 @@ static inline bool mt7996_has_ext_eeprom
+ }
+ 
+ void mt7996_mac_init(struct mt7996_dev *dev);
++void mt7996_mac_apply_max_ppdu(struct mt7996_dev *dev, u8 band, bool reinit);
++int mt7996_mac_set_max_ppdu(struct mt7996_dev *dev, u8 band, u16 us);
+ u32 mt7996_mac_wtbl_lmac_addr(struct mt7996_dev *dev, u16 wcid, u8 dw);
+ bool mt7996_mac_wtbl_update(struct mt7996_dev *dev, int idx, u32 mask);
+ void mt7996_mac_reset_counters(struct mt7996_phy *phy);
+--- a/mt7996/regs.h
++++ b/mt7996/regs.h
+@@ -385,6 +385,11 @@ enum offs_rev {
+ 
+ #define MT_AGG_ACR4(_band)			MT_WF_AGG(_band, 0x3c)
+ #define MT_AGG_ACR_PPDU_TXS2H			BIT(1)
++#define MT_AGG_HEPDR(_band)			MT_WF_AGG(_band, 0x060)
++#define MT_AGG_WPDR(_band)			MT_WF_AGG(_band, 0x088)
++#define MT_AGG_PLRPDR(_band)			MT_WF_AGG(_band, 0x08c)
++#define MT_AGG_PDR_TIME_MASK			GENMASK(15, 0)
++#define MT_AGG_PDR_TIME_HI_MASK			GENMASK(31, 16)
+ 
+ /* ARB: band 0(0x820e3000), band 1(0x820f3000), band 2(0x830e3000) */
+ #define MT_WF_ARB_BASE(_band)			__BASE(WF_ARB_BASE, (_band))
