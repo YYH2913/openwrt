@@ -10,6 +10,14 @@
 [ "$ACTION" = "add" ] || exit 0
 [ "$DEVICENAME" = "br-lan" ] || exit 0
 
+. /lib/functions/system.sh
+
+if [ "$(board_name)" = "gemtek,xr1710g-ubi" ] &&
+   [ -x /usr/libexec/platform/xr1710g-bridge-nf.sh ]; then
+	/usr/libexec/platform/xr1710g-bridge-nf.sh
+	exit $?
+fi
+
 bridge=/sys/devices/virtual/net/br-lan/bridge
 [ -d "$bridge" ] || exit 0
 

@@ -1,0 +1,39 @@
+#!/bin/sh
+
+. /lib/functions/system.sh
+
+[ "$(board_name)" = "gemtek,xr1710g-ubi" ] || exit 0
+
+is_uci_false() {
+	case "$1" in
+		0|off|false|no|disabled) return 0 ;;
+	esac
+	return 1
+}
+
+if [ -f /etc/config/firewall ]; then
+	flow_offloading="$(uci -q get 'firewall.@defaults[0].flow_offloading')"
+	flow_offloading_hw="$(uci -q get 'firewall.@defaults[0].flow_offloading_hw')"
+	changed=0
+
+	if [ -z "$flow_offloading" ]; then
+		uci set 'firewall.@defaults[0].flow_offloading=1' || exit 1
+		flow_offloading=1
+		changed=1
+	fi
+	if [ -z "$flow_offloading_hw" ] && ! is_uci_false "$flow_offloading"; then
+		uci set 'firewall.@defaults[0].flow_offloading_hw=1' || exit 1
+		changed=1
+	fi
+	if [ "$changed" -eq 1 ]; then
+		uci commit firewall || exit 1
+	fi
+fi
+
+# Preserve administrator firewall enable/disable choices and align XR1710G
+# bridge-netfilter knobs with the active firewall/nftables state.
+if [ -x /usr/libexec/platform/xr1710g-bridge-nf.sh ]; then
+	/usr/libexec/platform/xr1710g-bridge-nf.sh || exit 1
+fi
+
+exit 0

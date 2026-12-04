@@ -1,0 +1,4 @@
+#!/bin/sh
+
+[ -x /usr/libexec/platform/xr1710g-bridge-nf.sh ] || exit 0
+/usr/libexec/platform/xr1710g-bridge-nf.sh
