@@ -1,0 +1,982 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] net: airoha: initialize PPE offload coherently for bridged and tc/ft ports
+
+airoha_ppe_offload_setup() was previously invoked lazily only from
+airoha_ppe_setup_tc_block_cb() when nft_flow_offload or tc flower
+installed a rule, and it called request_module("airoha-npu") and
+airoha_ppe_hw_init() under flow_offload_mutex without RTNL. In pure
+bridge / dumb-AP configurations where firewall/flowtables are disabled,
+no tc block callback ever runs, leaving eth->npu NULL and PPE hardware
+uninitialized so speculative bridge subflow binding never activates.
+
+Unify PPE hardware initialization around a single RTNL +
+flow_offload_mutex path:
+- Run NPU discovery/autoload (request_module) outside RTNL and
+  flow_offload_mutex in an async delayed_work item when an airoha,npu
+  DT phandle is present, with preserved exponential backoff and an
+  immediate platform-bus BUS_NOTIFY_BOUND_DRIVER wakeup when the NPU
+  supplier binds.
+- Emit a distinct policy-completion NETEVENT_BRIDGE_PATH_CHANGE event
+  when netevent_bridge_policy_end() drops bridge_policy_writers to zero,
+  and rescan live bridge demand across all namespaces (under RTNL ->
+  net_rwsem) on post-registration, bridge link/up, consumer attach, and
+  policy-completion events. Verify WLAN consumer netdev association via
+  parent DT airoha,eth phandle matching.
+- Execute airoha_ppe_hw_init() strictly under RTNL + flow_offload_mutex,
+  aggregating REG_PPE_MTU per (ppe_id, port), and reconcile
+  REG_GDM_FWD_CFG via one shared port helper across open, stop, and PPE
+  setup ONLY after all fallible setup steps (including SRAM flush)
+  succeed and before publishing eth->npu. Clear REG_PPE_PPE_FLOW_CFG on
+  any init rollback.
+- Gate synchronous TC_SETUP_BLOCK initialization strictly on !flowtable
+  (ASSERT_RTNL), track TC rule demand with monotonic generations under
+  ppe_lock, and close admission plus cancel setup work via
+  airoha_ppe_stop_setup() at the start of airoha_remove() and probe
+  teardown while keeping FLOW_CLS_DESTROY working during unregister.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -688,12 +688,23 @@ struct airoha_ppe {
+ 	struct list_head rx_gc_pending;
+ 	struct list_head sram_unbind_list;
+ 	struct work_struct sram_unbind_work;
++	struct delayed_work offload_setup_work;
+ 	struct delayed_work sram_recover;
+ 	struct hlist_head rx_subflow_devs[3][64];
+ 	struct hlist_head rx_subflow_macs[2][256];
+ 	struct delayed_work rx_gc;
+ 	struct notifier_block bridge_nb;
+ 	struct notifier_block netdev_nb;
++	struct notifier_block npu_bus_nb;
++	struct device_node *npu_node;
++	atomic_t ppe_consumers;
++	atomic_t ft_blocks;
++	u32 setup_gen;
++	u32 tc_rule_gen;
++	u8 setup_retries;
++	bool setup_running;
++	bool setup_rescan;
++	bool setup_stopping;
+ 	bool stopping;
+ 
+ 	struct hlist_head *foe_flow;
+@@ -834,9 +845,14 @@ airoha_qdma_deref(struct airoha_gdm_dev
+ 					 lockdep_is_held(&flow_offload_mutex));
+ }
+ 
++void airoha_eth_sync_gdm_fwd_cfg(struct airoha_eth *eth);
+ void airoha_ppe_set_xmit_frame_size(struct airoha_gdm_dev *dev);
+ void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
+ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
++void airoha_ppe_ft_block_bind(struct airoha_ppe *ppe);
++void airoha_ppe_ft_block_unbind(struct airoha_ppe *ppe);
++void airoha_ppe_schedule_setup(struct airoha_ppe *ppe);
++void airoha_ppe_stop_setup(struct airoha_eth *eth);
+ void airoha_ppe_check_rx(struct airoha_ppe *ppe, struct sk_buff *skb,
+ 			 struct net_device *indev, u16 hash, bool rx_wlan);
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data,
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -15,6 +15,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/rhashtable.h>
++#include <linux/rtnetlink.h>
+ #include <linux/sysfs.h>
+ #include <linux/tcp.h>
+ #include <linux/udp.h>
+@@ -166,21 +167,23 @@ void airoha_ppe_set_xmit_frame_size(stru
+ {
+ 	struct airoha_gdm_port *port = dev->port;
+ 	struct airoha_eth *eth = dev->eth;
+-	struct airoha_qdma *qdma;
+ 	int i, ppe_id, index;
+ 	u32 len = 0;
+ 
+-	qdma = airoha_qdma_deref(dev);
++	ASSERT_RTNL();
++
++	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
+ 	for (i = 0; i < ARRAY_SIZE(port->devs); i++) {
+ 		struct airoha_gdm_dev *d = port->devs[i];
+ 		struct net_device *netdev;
+-		struct airoha_qdma *q;
++		int d_ppe_id;
+ 
+ 		if (!d)
+ 			continue;
+ 
+-		q = airoha_qdma_deref(d);
+-		if (q != qdma)
++		d_ppe_id = !airoha_is_lan_gdm_dev(d) &&
++			   airoha_ppe_is_enabled(eth, 1);
++		if (d_ppe_id != ppe_id)
+ 			continue;
+ 
+ 		netdev = netdev_from_priv(d);
+@@ -189,7 +192,6 @@ void airoha_ppe_set_xmit_frame_size(stru
+ 	}
+ 	len += VLAN_ETH_HLEN;
+ 
+-	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
+ 	index = port->id == AIROHA_GDM4_IDX ? 7 : port->id;
+ 	airoha_fe_rmw(eth, REG_PPE_MTU(ppe_id, index),
+ 		      FP_EGRESS_MTU_MASK(index),
+@@ -203,6 +205,9 @@ static void airoha_ppe_hw_init(struct ai
+ 	struct airoha_eth *eth = ppe->eth;
+ 	int i, sram_num_stats_entries;
+ 
++	ASSERT_RTNL();
++	lockdep_assert_held(&flow_offload_mutex);
++
+ 	sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+ 	sram_tb_size = sram_num_entries * sizeof(struct airoha_foe_entry);
+ 	dram_num_entries = PPE_RAM_NUM_ENTRIES_SHIFT(PPE_DRAM_NUM_ENTRIES);
+@@ -1379,6 +1384,242 @@ static void airoha_ppe_flush_bridge_dev(
+ 	}
+ }
+ 
++#define AIROHA_PPE_SETUP_MAX_RETRIES		8
++
++static void airoha_ppe_schedule_setup_locked(struct airoha_ppe *ppe,
++					     unsigned long delay,
++					     bool reset_backoff)
++{
++	struct airoha_eth *eth = ppe->eth;
++
++	lockdep_assert_held(&ppe_lock);
++	if (!test_bit(DEV_STATE_REGISTERED, &eth->state) ||
++	    ppe->setup_stopping || ppe->stopping ||
++	    rcu_access_pointer(eth->npu))
++		return;
++
++	if (reset_backoff) {
++		ppe->setup_retries = 0;
++		if (ppe->setup_running) {
++			ppe->setup_rescan = true;
++			return;
++		}
++		mod_delayed_work(system_long_wq, &ppe->offload_setup_work,
++				 delay);
++		return;
++	}
++
++	if (ppe->setup_running) {
++		ppe->setup_rescan = true;
++		return;
++	}
++
++	if (ppe->setup_retries > 0)
++		return;
++
++	queue_delayed_work(system_long_wq, &ppe->offload_setup_work, delay);
++}
++
++void airoha_ppe_schedule_setup(struct airoha_ppe *ppe)
++{
++	if (!ppe)
++		return;
++
++	spin_lock_bh(&ppe_lock);
++	airoha_ppe_schedule_setup_locked(ppe, 0, false);
++	spin_unlock_bh(&ppe_lock);
++}
++
++void airoha_ppe_ft_block_bind(struct airoha_ppe *ppe)
++{
++	if (!ppe)
++		return;
++
++	atomic_inc(&ppe->ft_blocks);
++	airoha_ppe_schedule_setup(ppe);
++}
++
++void airoha_ppe_ft_block_unbind(struct airoha_ppe *ppe)
++{
++	if (!ppe)
++		return;
++
++	atomic_dec(&ppe->ft_blocks);
++}
++
++static void airoha_ppe_request_tc_rule_setup(struct airoha_ppe *ppe)
++{
++	struct airoha_eth *eth = ppe->eth;
++
++	spin_lock_bh(&ppe_lock);
++	if (!++ppe->setup_gen)
++		ppe->setup_gen = 1;
++	ppe->tc_rule_gen = ppe->setup_gen;
++	if (test_bit(DEV_STATE_REGISTERED, &eth->state) &&
++	    !ppe->setup_stopping && !ppe->stopping &&
++	    !rcu_access_pointer(eth->npu) &&
++	    !ppe->setup_running &&
++	    ppe->setup_retries >= AIROHA_PPE_SETUP_MAX_RETRIES) {
++		queue_delayed_work(system_long_wq, &ppe->offload_setup_work,
++				   8 * HZ);
++	} else {
++		airoha_ppe_schedule_setup_locked(ppe, 0, false);
++	}
++	spin_unlock_bh(&ppe_lock);
++}
++
++static bool airoha_ppe_dev_uses_eth(struct airoha_eth *eth,
++				    struct net_device *netdev)
++{
++	struct device *parent;
++	int depth = 0;
++
++	for (parent = netdev->dev.parent; parent && depth < 4;
++	     parent = parent->parent, depth++) {
++		struct device_node *np;
++
++		if (!parent->of_node)
++			continue;
++
++		np = of_parse_phandle(parent->of_node, "airoha,eth", 0);
++		if (!np)
++			continue;
++
++		of_node_put(np);
++		if (np == eth->dev->of_node)
++			return true;
++	}
++
++	return false;
++}
++
++static bool airoha_ppe_is_offload_port(struct airoha_eth *eth,
++				       struct net_device *dev)
++{
++	struct net_device *target = dev;
++
++	if (airoha_is_valid_gdm_dev(eth, netdev_priv(dev)))
++		return true;
++
++	if (airoha_get_dsa_port(&target) >= 0)
++		return airoha_is_valid_gdm_dev(eth, netdev_priv(target));
++
++#if IS_ENABLED(CONFIG_CFG80211_HEADERS)
++	if (atomic_read(&eth->ppe->ppe_consumers) > 0 &&
++	    dev->ieee80211_ptr && dev->netdev_ops &&
++	    dev->netdev_ops->ndo_fill_forward_path &&
++	    airoha_ppe_dev_uses_eth(eth, dev))
++		return true;
++#endif
++
++	return false;
++}
++
++static bool airoha_ppe_bridge_has_demand(struct airoha_eth *eth,
++					 struct net_device *br)
++{
++	struct net_device *in_dev, *out_dev;
++	struct list_head *in_iter, *out_iter;
++	bool demand = false;
++
++	ASSERT_RTNL();
++	if (!netif_is_bridge_master(br))
++		return false;
++
++	rcu_read_lock();
++	netdev_for_each_lower_dev(br, in_dev, in_iter) {
++		if (!netif_is_bridge_port(in_dev) ||
++		    !airoha_ppe_is_offload_port(eth, in_dev))
++			continue;
++
++		netdev_for_each_lower_dev(br, out_dev, out_iter) {
++			if (out_dev == in_dev ||
++			    !netif_is_bridge_port(out_dev) ||
++			    !airoha_ppe_is_offload_port(eth, out_dev))
++				continue;
++
++			if (br_port_allow_speculative_offload(in_dev, out_dev)) {
++				demand = true;
++				goto out;
++			}
++		}
++	}
++out:
++	rcu_read_unlock();
++
++	return demand;
++}
++
++static bool airoha_ppe_net_has_bridge_demand(struct airoha_eth *eth,
++					     struct net *net)
++{
++	struct net_device *br;
++
++	ASSERT_RTNL();
++	for_each_netdev(net, br) {
++		if (airoha_ppe_bridge_has_demand(eth, br))
++			return true;
++	}
++
++	return false;
++}
++
++static bool airoha_ppe_has_bridge_demand(struct airoha_eth *eth)
++{
++	struct net *net;
++	bool demand = false;
++
++	ASSERT_RTNL();
++
++	down_read(&net_rwsem);
++	for_each_net(net) {
++		if (airoha_ppe_net_has_bridge_demand(eth, net)) {
++			demand = true;
++			break;
++		}
++	}
++	up_read(&net_rwsem);
++
++	return demand;
++}
++
++static bool airoha_ppe_has_setup_demand(struct airoha_eth *eth, u32 *rule_gen)
++{
++	struct airoha_ppe *ppe = eth->ppe;
++	u32 gen;
++
++	ASSERT_RTNL();
++
++	spin_lock_bh(&ppe_lock);
++	gen = ppe->tc_rule_gen;
++	spin_unlock_bh(&ppe_lock);
++	if (rule_gen)
++		*rule_gen = gen;
++
++	if (atomic_read(&ppe->ft_blocks) > 0 || gen)
++		return true;
++
++	return airoha_ppe_has_bridge_demand(eth);
++}
++
++static int airoha_ppe_npu_bus_event(struct notifier_block *nb,
++				    unsigned long action, void *data)
++{
++	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe,
++					      npu_bus_nb);
++	struct device *dev = data;
++
++	if (action != BUS_NOTIFY_BOUND_DRIVER ||
++	    !dev || dev->of_node != ppe->npu_node)
++		return NOTIFY_DONE;
++
++	spin_lock_bh(&ppe_lock);
++	airoha_ppe_schedule_setup_locked(ppe, msecs_to_jiffies(10), true);
++	spin_unlock_bh(&ppe_lock);
++
++	return NOTIFY_DONE;
++}
++
+ static int airoha_ppe_bridge_event(struct notifier_block *nb, unsigned long event, void *ptr)
+ {
+ 	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe, bridge_nb);
+@@ -1393,6 +1634,10 @@ static int airoha_ppe_bridge_event(struc
+ 		return NOTIFY_DONE;
+ 	dev = change->dev;
+ 	spin_lock_bh(&ppe_lock);
++	if (change->done) {
++		airoha_ppe_schedule_setup_locked(ppe, 0, false);
++		goto out;
++	}
+ 	if (!change->addr) {
+ 		airoha_ppe_flush_bridge_dev(ppe, dev, change->policy);
+ 		goto out;
+@@ -1418,16 +1663,31 @@ out:
+ static int airoha_ppe_netdev_event(struct notifier_block *nb, unsigned long event, void *ptr)
+ {
+ 	struct airoha_ppe *ppe = container_of(nb, struct airoha_ppe, netdev_nb);
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+ 
+ 	switch (event) {
++	case NETDEV_UP:
++		if (netif_is_bridge_port(dev))
++			airoha_ppe_schedule_setup(ppe);
++		break;
++	case NETDEV_CHANGEUPPER: {
++		struct netdev_notifier_changeupper_info *info = ptr;
++
++		spin_lock_bh(&ppe_lock);
++		airoha_ppe_flush_bridge_dev(ppe, dev, false);
++		if (info->linking && netif_is_bridge_master(info->upper_dev))
++			airoha_ppe_schedule_setup_locked(ppe, 0, false);
++		spin_unlock_bh(&ppe_lock);
++		break;
++	}
+ 	case NETDEV_DOWN:
+ 	case NETDEV_CHANGE:
+ 	case NETDEV_CHANGEADDR:
+-	case NETDEV_CHANGEUPPER:
+ 	case NETDEV_UNREGISTER:
+ 		spin_lock_bh(&ppe_lock);
+-		airoha_ppe_flush_bridge_dev(ppe, netdev_notifier_info_to_dev(ptr), false);
++		airoha_ppe_flush_bridge_dev(ppe, dev, false);
+ 		spin_unlock_bh(&ppe_lock);
++		break;
+ 	}
+ 	return NOTIFY_DONE;
+ }
+@@ -2750,8 +3010,12 @@ static int airoha_ppe_get_bind_rate(char
+ 
+ static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
+ {
+-	struct airoha_npu *npu = airoha_npu_get(eth->dev);
++	struct airoha_npu *npu;
+ 
++	if (!eth->ppe || !eth->ppe->npu_node)
++		return ERR_PTR(-ENODEV);
++
++	npu = airoha_npu_get(eth->dev);
+ 	if (IS_ERR(npu)) {
+ 		request_module("airoha-npu");
+ 		npu = airoha_npu_get(eth->dev);
+@@ -2783,15 +3047,15 @@ static int airoha_ppe_wait_for_npu_init(
+ 	return err;
+ }
+ 
+-static int airoha_ppe_offload_setup(struct airoha_eth *eth)
++static int airoha_ppe_offload_setup_locked(struct airoha_eth *eth,
++					   struct airoha_npu *npu)
+ {
+-	struct airoha_npu *npu = airoha_ppe_npu_get(eth);
+ 	struct airoha_ppe *ppe = eth->ppe;
+-	int err, ppe_num_stats_entries;
++	int err, i, ppe_num_stats_entries;
+ 	bool ppe_initialized = false;
+ 
+-	if (IS_ERR(npu))
+-		return PTR_ERR(npu);
++	ASSERT_RTNL();
++	lockdep_assert_held(&flow_offload_mutex);
+ 
+ 	err = npu->ops.ppe_init(npu);
+ 	if (err)
+@@ -2817,6 +3081,7 @@ static int airoha_ppe_offload_setup(stru
+ 		goto error_npu_put;
+ 
+ 	airoha_ppe_foe_flow_stats_reset(ppe, npu);
++	airoha_eth_sync_gdm_fwd_cfg(eth);
+ 
+ 	rcu_assign_pointer(eth->npu, npu);
+ 	synchronize_rcu();
+@@ -2826,16 +3091,139 @@ static int airoha_ppe_offload_setup(stru
+ error_npu_put:
+ 	if (ppe_initialized)
+ 		airoha_ppe_npu_deinit(ppe, npu);
++	for (i = 0; i < eth->soc->num_ppe; i++)
++		airoha_fe_wr(eth, REG_PPE_PPE_FLOW_CFG(i), 0);
+ 	airoha_npu_put(npu);
+ 
+ 	return err;
+ }
+ 
++static void airoha_ppe_offload_setup_work(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(to_delayed_work(work),
++					      struct airoha_ppe,
++					      offload_setup_work);
++	struct airoha_eth *eth = ppe->eth;
++	struct airoha_npu *npu;
++	bool need_setup = false;
++	bool retry = false;
++	u32 consumed_gen = 0;
++	int err = 0;
++
++	spin_lock_bh(&ppe_lock);
++	if (!test_bit(DEV_STATE_REGISTERED, &eth->state) ||
++	    ppe->setup_stopping || ppe->stopping ||
++	    rcu_access_pointer(eth->npu)) {
++		ppe->setup_rescan = false;
++		ppe->setup_retries = 0;
++		if (rcu_access_pointer(eth->npu))
++			ppe->tc_rule_gen = 0;
++		spin_unlock_bh(&ppe_lock);
++		return;
++	}
++	ppe->setup_running = true;
++	ppe->setup_rescan = false;
++	spin_unlock_bh(&ppe_lock);
++
++	rtnl_lock();
++	if (test_bit(DEV_STATE_REGISTERED, &eth->state) &&
++	    !READ_ONCE(ppe->setup_stopping) && !READ_ONCE(ppe->stopping) &&
++	    !rcu_access_pointer(eth->npu) &&
++	    airoha_ppe_has_setup_demand(eth, &consumed_gen))
++		need_setup = true;
++	rtnl_unlock();
++
++	if (!need_setup)
++		goto out;
++
++	/* Discover/autoload the NPU supplier outside RTNL and
++	 * flow_offload_mutex so request_module() cannot deadlock.
++	 */
++	npu = airoha_ppe_npu_get(eth);
++	if (IS_ERR(npu)) {
++		err = PTR_ERR(npu);
++		if ((err == -ENODEV || err == -EPROBE_DEFER) && ppe->npu_node)
++			retry = true;
++		else if (err != -ENODEV)
++			dev_warn_ratelimited(eth->dev,
++					     "failed to get NPU for PPE offload: %d\n",
++					     err);
++		goto out;
++	}
++
++	rtnl_lock();
++	mutex_lock(&flow_offload_mutex);
++
++	if (!test_bit(DEV_STATE_REGISTERED, &eth->state) ||
++	    READ_ONCE(ppe->setup_stopping) || READ_ONCE(ppe->stopping) ||
++	    rcu_dereference_protected(eth->npu,
++				      lockdep_is_held(&flow_offload_mutex)) ||
++	    !airoha_ppe_has_setup_demand(eth, &consumed_gen)) {
++		mutex_unlock(&flow_offload_mutex);
++		rtnl_unlock();
++		airoha_npu_put(npu);
++		goto out;
++	}
++
++	err = airoha_ppe_offload_setup_locked(eth, npu);
++	if (err) {
++		dev_warn_ratelimited(eth->dev,
++				     "failed to initialize PPE offload: %d\n",
++				     err);
++		retry = true;
++	}
++
++	mutex_unlock(&flow_offload_mutex);
++	rtnl_unlock();
++
++out:
++	spin_lock_bh(&ppe_lock);
++	ppe->setup_running = false;
++	if (ppe->setup_stopping || ppe->stopping ||
++	    rcu_access_pointer(eth->npu)) {
++		ppe->setup_rescan = false;
++		ppe->setup_retries = 0;
++		if (rcu_access_pointer(eth->npu))
++			ppe->tc_rule_gen = 0;
++	} else if (retry) {
++		if (ppe->setup_retries < AIROHA_PPE_SETUP_MAX_RETRIES) {
++			unsigned long delay = min_t(unsigned long,
++						    HZ << ppe->setup_retries,
++						    8 * HZ);
++
++			ppe->setup_retries++;
++			ppe->setup_rescan = false;
++			mod_delayed_work(system_long_wq,
++					 &ppe->offload_setup_work, delay);
++		} else {
++			ppe->setup_rescan = false;
++			if (consumed_gen && ppe->tc_rule_gen == consumed_gen)
++				ppe->tc_rule_gen = 0;
++			else if (ppe->tc_rule_gen)
++				mod_delayed_work(system_long_wq,
++						 &ppe->offload_setup_work,
++						 8 * HZ);
++		}
++	} else {
++		ppe->setup_retries = 0;
++		if (consumed_gen && ppe->tc_rule_gen == consumed_gen)
++			ppe->tc_rule_gen = 0;
++		if (ppe->setup_rescan) {
++			ppe->setup_rescan = false;
++			queue_delayed_work(system_long_wq,
++					   &ppe->offload_setup_work, 0);
++		}
++	}
++	spin_unlock_bh(&ppe_lock);
++}
++
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data,
+ 				 bool flowtable)
+ {
++	struct flow_cls_offload *f = type_data;
+ 	struct airoha_ppe *ppe = dev->priv;
+ 	struct airoha_eth *eth = ppe->eth;
++	struct airoha_npu *npu = NULL;
+ 	int err = 0;
+ 
+ 	/* Netfilter flowtable can try to offload flower rules while not all
+@@ -2845,14 +3233,88 @@ int airoha_ppe_setup_tc_block_cb(struct
+ 	if (!test_bit(DEV_STATE_REGISTERED, &eth->state))
+ 		return -EBUSY;
+ 
++	/* Synchronous TC_SETUP_BLOCK callers (!flowtable) always hold RTNL.
++	 * Acquire an already-bound NPU before flow_offload_mutex without
++	 * calling request_module() under RTNL. Never return -EAGAIN, which
++	 * would trigger tc_new_tfilter() infinite replay for skip_sw rules.
++	 */
++	if (!flowtable && f->command == FLOW_CLS_REPLACE) {
++		ASSERT_RTNL();
++		if (!READ_ONCE(ppe->setup_stopping) &&
++		    !READ_ONCE(ppe->stopping) &&
++		    !rcu_access_pointer(eth->npu)) {
++			if (!ppe->npu_node)
++				return -ENODEV;
++
++			npu = airoha_npu_get(eth->dev);
++			if (IS_ERR(npu)) {
++				err = PTR_ERR(npu);
++				npu = NULL;
++				if (err == -ENODEV || err == -EPROBE_DEFER ||
++				    err == -EAGAIN) {
++					airoha_ppe_request_tc_rule_setup(ppe);
++					return -EBUSY;
++				}
++				return err;
++			}
++		}
++	}
++
+ 	mutex_lock(&flow_offload_mutex);
+ 
+-	if (!eth->npu)
+-		err = airoha_ppe_offload_setup(eth);
+-	if (!err)
+-		err = airoha_ppe_flow_offload_cmd(eth, type_data, flowtable);
++	if (!test_bit(DEV_STATE_REGISTERED, &eth->state)) {
++		err = -EBUSY;
++		goto unlock;
++	}
++
++	if (f->command == FLOW_CLS_REPLACE &&
++	    (READ_ONCE(ppe->setup_stopping) || READ_ONCE(ppe->stopping))) {
++		err = -ENODEV;
++		goto unlock;
++	}
++
++	if (!rcu_dereference_protected(eth->npu,
++				       lockdep_is_held(&flow_offload_mutex))) {
++		if (f->command != FLOW_CLS_REPLACE) {
++			err = airoha_ppe_flow_offload_cmd(eth, type_data, flowtable);
++			goto unlock;
++		}
+ 
++		if (!ppe->npu_node) {
++			err = -ENODEV;
++			goto unlock;
++		}
++
++		if (flowtable) {
++			/* Flowtable offload holds flow_block_lock and cannot
++			 * take RTNL; initialize PPE asynchronously and let
++			 * the flowtable retry on subsequent packets.
++			 */
++			airoha_ppe_request_tc_rule_setup(ppe);
++			err = -EBUSY;
++			goto unlock;
++		}
++
++		if (!npu) {
++			airoha_ppe_request_tc_rule_setup(ppe);
++			err = -EBUSY;
++			goto unlock;
++		}
++
++		err = airoha_ppe_offload_setup_locked(eth, npu);
++		npu = NULL;
++		if (err)
++			goto unlock;
++	}
++
++	err = airoha_ppe_flow_offload_cmd(eth, type_data, flowtable);
++
++unlock:
+ 	mutex_unlock(&flow_offload_mutex);
++	if (npu)
++		airoha_npu_put(npu);
++	if (!flowtable && err == -EAGAIN)
++		err = -EBUSY;
+ 
+ 	return err;
+ }
+@@ -2941,7 +3403,9 @@ struct airoha_ppe_dev *airoha_ppe_get_de
+ 		goto error_unlock;
+ 	}
+ 
++	atomic_inc(&eth->ppe->ppe_consumers);
+ 	device_unlock(&pdev->dev);
++	airoha_ppe_schedule_setup(eth->ppe);
+ 
+ 	return &eth->ppe->dev;
+ 
+@@ -2961,6 +3425,7 @@ void airoha_ppe_put_dev(struct airoha_pp
+ 	struct airoha_ppe *ppe = dev->priv;
+ 	struct airoha_eth *eth = ppe->eth;
+ 
++	atomic_dec(&ppe->ppe_consumers);
+ 	module_put(THIS_MODULE);
+ 	put_device(eth->dev);
+ }
+@@ -2980,6 +3445,8 @@ int airoha_ppe_init(struct airoha_eth *e
+ 	ppe->dev.ops.check_skb = airoha_ppe_check_skb;
+ 	ppe->dev.priv = ppe;
+ 	ppe->eth = eth;
++	INIT_DELAYED_WORK(&ppe->offload_setup_work,
++			  airoha_ppe_offload_setup_work);
+ 	eth->ppe = ppe;
+ 
+ 	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
+@@ -3041,10 +3508,18 @@ int airoha_ppe_init(struct airoha_eth *e
+ 	INIT_WORK(&ppe->sram_unbind_work, airoha_ppe_sram_unbind_work);
+ 	INIT_DELAYED_WORK(&ppe->sram_recover, airoha_ppe_sram_recover_work);
+ 	INIT_DELAYED_WORK(&ppe->rx_gc, airoha_ppe_rx_gc);
++	ppe->npu_node = of_parse_phandle(eth->dev->of_node, "airoha,npu", 0);
++	if (ppe->npu_node) {
++		ppe->npu_bus_nb.notifier_call = airoha_ppe_npu_bus_event;
++		err = bus_register_notifier(&platform_bus_type,
++					    &ppe->npu_bus_nb);
++		if (err)
++			goto error_npu_node;
++	}
+ 	ppe->bridge_nb.notifier_call = airoha_ppe_bridge_event;
+ 	err = register_netevent_notifier(&ppe->bridge_nb);
+ 	if (err)
+-		goto error_l2_flow_table_destroy;
++		goto error_npu_bus_notifier;
+ 	ppe->netdev_nb.notifier_call = airoha_ppe_netdev_event;
+ 	err = register_netdevice_notifier(&ppe->netdev_nb);
+ 	if (err)
+@@ -3062,7 +3537,13 @@ error_netdev_notifier:
+ 	unregister_netdevice_notifier(&ppe->netdev_nb);
+ error_bridge_notifier:
+ 	unregister_netevent_notifier(&ppe->bridge_nb);
+-error_l2_flow_table_destroy:
++error_npu_bus_notifier:
++	if (ppe->npu_node)
++		bus_unregister_notifier(&platform_bus_type, &ppe->npu_bus_nb);
++	cancel_delayed_work_sync(&ppe->offload_setup_work);
++error_npu_node:
++	of_node_put(ppe->npu_node);
++	ppe->npu_node = NULL;
+ 	rhashtable_destroy(&ppe->l2_flows);
+ error_flow_table_destroy:
+ 	rhashtable_destroy(&eth->flow_table);
+@@ -3070,6 +3551,20 @@ error_flow_table_destroy:
+ 	return err;
+ }
+ 
++void airoha_ppe_stop_setup(struct airoha_eth *eth)
++{
++	if (!eth->ppe)
++		return;
++
++	mutex_lock(&flow_offload_mutex);
++	spin_lock_bh(&ppe_lock);
++	WRITE_ONCE(eth->ppe->setup_stopping, true);
++	spin_unlock_bh(&ppe_lock);
++	mutex_unlock(&flow_offload_mutex);
++
++	cancel_delayed_work_sync(&eth->ppe->offload_setup_work);
++}
++
+ void airoha_ppe_deinit(struct airoha_eth *eth)
+ {
+ 	struct airoha_npu *npu;
+@@ -3077,12 +3572,19 @@ void airoha_ppe_deinit(struct airoha_eth
+ 	WRITE_ONCE(airoha_ppe_active, NULL);
+ 
+ 	spin_lock_bh(&ppe_lock);
+-	eth->ppe->stopping = true;
++	WRITE_ONCE(eth->ppe->setup_stopping, true);
++	WRITE_ONCE(eth->ppe->stopping, true);
+ 	airoha_ppe_flush_bridge_dev(eth->ppe, NULL, false);
+ 	spin_unlock_bh(&ppe_lock);
+ 	cancel_delayed_work_sync(&eth->ppe->rx_gc);
+ 	unregister_netdevice_notifier(&eth->ppe->netdev_nb);
+ 	unregister_netevent_notifier(&eth->ppe->bridge_nb);
++	if (eth->ppe->npu_node)
++		bus_unregister_notifier(&platform_bus_type,
++					&eth->ppe->npu_bus_nb);
++	cancel_delayed_work_sync(&eth->ppe->offload_setup_work);
++	of_node_put(eth->ppe->npu_node);
++	eth->ppe->npu_node = NULL;
+ 	flush_work(&eth->ppe->sram_unbind_work);
+ 	cancel_delayed_work_sync(&eth->ppe->sram_recover);
+ 
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -317,6 +317,54 @@ static void airoha_set_gdm_port_fwd_cfg(
+ 		      FIELD_PREP(GDM_UCFQ_MASK, val));
+ }
+ 
++static void airoha_gdm_port_sync_fwd_cfg(struct airoha_eth *eth,
++					 struct airoha_gdm_port *port)
++{
++	u32 pse_port = FE_PSE_PORT_PPE1;
++	int j;
++
++	ASSERT_RTNL();
++
++	if (port->id == AIROHA_GDM2_IDX &&
++	    (airoha_fe_rr(eth, REG_GDM_LPBK_CFG(AIROHA_GDM2_IDX)) &
++	     LPBK_EN_MASK))
++		return;
++
++	if (!port->users) {
++		airoha_set_gdm_port_fwd_cfg(eth, REG_GDM_FWD_CFG(port->id),
++					    FE_PSE_PORT_DROP);
++		return;
++	}
++
++	for (j = 0; j < ARRAY_SIZE(port->devs); j++) {
++		struct airoha_gdm_dev *dev = port->devs[j];
++
++		if (!dev || !netif_running(netdev_from_priv(dev)))
++			continue;
++
++		if (!airoha_is_lan_gdm_dev(dev) &&
++		    airoha_ppe_is_enabled(eth, 1)) {
++			pse_port = FE_PSE_PORT_PPE2;
++			break;
++		}
++	}
++
++	airoha_set_gdm_port_fwd_cfg(eth, REG_GDM_FWD_CFG(port->id), pse_port);
++}
++
++void airoha_eth_sync_gdm_fwd_cfg(struct airoha_eth *eth)
++{
++	int i;
++
++	ASSERT_RTNL();
++	lockdep_assert_held(&flow_offload_mutex);
++
++	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
++		if (eth->ports[i])
++			airoha_gdm_port_sync_fwd_cfg(eth, eth->ports[i]);
++	}
++}
++
+ static int airoha_set_vip_for_gdm_port(struct airoha_gdm_dev *dev, bool enable)
+ {
+ 	struct airoha_gdm_port *port = dev->port;
+@@ -2606,7 +2654,6 @@ static int airoha_dev_open(struct net_de
+ {
+ 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
+ 	struct airoha_gdm_port *port = dev->port;
+-	u32 pse_port = FE_PSE_PORT_PPE1;
+ 	struct airoha_qdma *qdma;
+ 	int qdma_id, err;
+ 
+@@ -2650,12 +2697,7 @@ static int airoha_dev_open(struct net_de
+ 
+ 	airoha_dev_set_xmit_frame_size(netdev);
+ 	port->users++;
+-
+-	if (!airoha_is_lan_gdm_dev(dev) &&
+-	    airoha_ppe_is_enabled(qdma->eth, 1))
+-		pse_port = FE_PSE_PORT_PPE2;
+-	airoha_set_gdm_port_fwd_cfg(qdma->eth, REG_GDM_FWD_CFG(port->id),
+-				    pse_port);
++	airoha_gdm_port_sync_fwd_cfg(qdma->eth, port);
+ 
+ 	if (netdev->features & NETIF_F_LRO)
+ 		airoha_dev_lro_enable(dev);
+@@ -2676,10 +2718,7 @@ static int airoha_dev_stop(struct net_de
+ 
+ 	if (--port->users)
+ 		airoha_ppe_set_xmit_frame_size(dev);
+-	else
+-		airoha_set_gdm_port_fwd_cfg(dev->eth,
+-					    REG_GDM_FWD_CFG(port->id),
+-					    FE_PSE_PORT_DROP);
++	airoha_gdm_port_sync_fwd_cfg(dev->eth, port);
+ 
+ 	if (netdev->features & NETIF_F_LRO)
+ 		airoha_dev_lro_disable(dev);
+@@ -4129,6 +4168,7 @@ static int airoha_dev_setup_tc_block(str
+ 				     struct flow_block_offload *f, flow_setup_cb_t *cb)
+ {
+ 	static LIST_HEAD(block_cb_list);
++	struct airoha_gdm_dev *gdm = netdev_priv(dev);
+ 	struct flow_block_cb *block_cb;
+ 
+ 	if (f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+@@ -4140,6 +4180,8 @@ static int airoha_dev_setup_tc_block(str
+ 		block_cb = flow_block_cb_lookup(f->block, cb, dev);
+ 		if (block_cb) {
+ 			flow_block_cb_incref(block_cb);
++			if (cb == airoha_dev_setup_ft_cb)
++				airoha_ppe_schedule_setup(gdm->eth->ppe);
+ 			return 0;
+ 		}
+ 		block_cb = flow_block_cb_alloc(cb, dev, dev, NULL);
+@@ -4149,6 +4191,8 @@ static int airoha_dev_setup_tc_block(str
+ 		flow_block_cb_incref(block_cb);
+ 		flow_block_cb_add(block_cb, f);
+ 		list_add_tail(&block_cb->driver_list, &block_cb_list);
++		if (cb == airoha_dev_setup_ft_cb)
++			airoha_ppe_ft_block_bind(gdm->eth->ppe);
+ 		return 0;
+ 	case FLOW_BLOCK_UNBIND:
+ 		block_cb = flow_block_cb_lookup(f->block, cb, dev);
+@@ -4158,6 +4202,8 @@ static int airoha_dev_setup_tc_block(str
+ 		if (!flow_block_cb_decref(block_cb)) {
+ 			flow_block_cb_remove(block_cb, f);
+ 			list_del(&block_cb->driver_list);
++			if (cb == airoha_dev_setup_ft_cb)
++				airoha_ppe_ft_block_unbind(gdm->eth->ppe);
+ 		}
+ 		return 0;
+ 	default:
+@@ -4876,6 +4922,7 @@ static int airoha_register_gdm_devices(s
+ 	}
+ 
+ 	set_bit(DEV_STATE_REGISTERED, &eth->state);
++	airoha_ppe_schedule_setup(eth->ppe);
+ 
+ 	return 0;
+ }
+@@ -4982,6 +5029,7 @@ static int airoha_probe(struct platform_
+ 	return 0;
+ 
+ error_napi_stop:
++	airoha_ppe_stop_setup(eth);
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+ 		airoha_qdma_stop_napi(&eth->qdma[i]);
+ 		airoha_qdma_tx_cleanup(&eth->qdma[i]);
+@@ -5026,6 +5074,8 @@ static void airoha_remove(struct platfor
+ 	struct airoha_eth *eth = platform_get_drvdata(pdev);
+ 	int i;
+ 
++	airoha_ppe_stop_setup(eth);
++
+ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+ 		airoha_qdma_stop_napi(&eth->qdma[i]);
+ 		airoha_qdma_tx_cleanup(&eth->qdma[i]);
+--- a/include/net/netevent.h
++++ b/include/net/netevent.h
+@@ -22,6 +22,7 @@ struct netevent_bridge_path {
+ 	const struct net_device *dev;
+ 	const unsigned char *addr;
+ 	bool policy;
++	bool done;
+ };
+ struct notifier_block ;
+ 
+--- a/net/core/netevent.c
++++ b/net/core/netevent.c
+@@ -31,7 +31,14 @@ EXPORT_SYMBOL_GPL(netevent_bridge_policy
+ 
+ void netevent_bridge_policy_end(void)
+ {
+-	atomic_dec_return_release(&bridge_policy_writers);
++	if (atomic_dec_return_release(&bridge_policy_writers) == 0) {
++		struct netevent_bridge_path change = {
++			.policy = true,
++			.done = true,
++		};
++
++		call_netevent_notifiers(NETEVENT_BRIDGE_PATH_CHANGE, &change);
++	}
+ }
+ EXPORT_SYMBOL_GPL(netevent_bridge_policy_end);
+ 
