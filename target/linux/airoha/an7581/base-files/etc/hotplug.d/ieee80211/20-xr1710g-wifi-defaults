@@ -1,0 +1,9 @@
+#!/bin/sh
+
+[ "${ACTION}" = "add" ] || exit 0
+[ -x /etc/uci-defaults/17-xr1710g-wifi-defaults ] || exit 0
+
+if /etc/uci-defaults/17-xr1710g-wifi-defaults &&
+   ubus call network reload >/dev/null 2>&1; then
+	rm -f /etc/uci-defaults/17-xr1710g-wifi-defaults
+fi
