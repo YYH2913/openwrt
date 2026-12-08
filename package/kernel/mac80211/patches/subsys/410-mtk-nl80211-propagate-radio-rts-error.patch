@@ -1,0 +1,23 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: cfg80211: propagate per-radio RTS threshold callback errors
+
+nl80211_set_wiphy_radio() restores the previous cached rts_threshold when
+rdev_set_wiphy_params() fails, but then always returns 0 to userspace.
+
+Return result instead so userspace sees the driver error when setting a
+per-radio RTS threshold fails.
+
+Fixes: 264637941cf4 ("wifi: cfg80211: Add Support to Set RTS Threshold for each Radio")
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -4256,7 +4256,7 @@ static int nl80211_set_wiphy_radio(struc
+ 			rdev->wiphy.radio_cfg[radio_idx].rts_threshold = old_rts;
+ 	}
+ 
+-	return 0;
++	return result;
+ }
+ 
+ static int nl80211_set_wiphy(struct sk_buff *skb, struct genl_info *info)

@@ -32,7 +32,7 @@ Signed-off-by: Allen Ye <allen.ye@mediatek.com>
  
  	if (!rdev->ops->set_wiphy_params)
  		return -EOPNOTSUPP;
-@@ -4244,14 +4244,17 @@
+@@ -4244,13 +4244,16 @@
  		changed |= WIPHY_PARAM_RTS_THRESHOLD;
  	}
  
@@ -52,6 +52,5 @@ Signed-off-by: Allen Ye <allen.ye@mediatek.com>
 +			rdev->wiphy.radio_cfg[radio_idx].rts_threshold = old_rts;
 +	}
  
--	return 0;
-+	return result;
+ 	return 0;
  }
