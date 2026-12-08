@@ -196,17 +196,17 @@ Assisted-by: Codex:GPT-6.2-astra
  		mutex_unlock(&dev->mt76.mutex);
  
  		return 0;
-@@ -3242,6 +3246,9 @@ mt7996_flow_offload_flush(struct ieee802
+@@ -3243,6 +3247,9 @@ mt7996_flow_offload_flush(struct ieee802
  	struct mtk_wed_device *wed;
  	u16 wcid_idx;
  
-+	if (!key)
++	if (!match)
 +		mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
 +
  	wed = mt7996_sta_flow_wed(dev, sta, &wcid_idx);
  	if (!wed)
  		return;
-@@ -3300,6 +3307,11 @@ mt7996_net_fill_forward_path(struct ieee
+@@ -3306,6 +3313,11 @@ mt7996_net_fill_forward_path(struct ieee
  	struct mt7996_vif_link *link;
  	struct mtk_wed_device *wed;
  
