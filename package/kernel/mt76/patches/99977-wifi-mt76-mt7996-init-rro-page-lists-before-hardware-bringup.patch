@@ -1,0 +1,48 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: initialize RRO page lists once before hardware bring-up
+
+dev->wed_rro.page_cache and dev->wed_rro.page_map[] were initialized in
+mt7996_rro_hw_init(), which runs late during hardware setup and is also
+re-invoked during full reset recovery. An early registration failure
+with HW-RRO enabled could therefore walk uninitialized list heads in
+mt7996_rro_msdu_page_map_free(), while recovery could reinitialize
+already-initialized lists.
+
+Move the list-head initialization into mt7996_init_hardware() alongside
+wed_rro.poll_list so the software lists are initialized once before
+DMA/MCU bring-up.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -963,10 +963,6 @@ void mt7996_rro_hw_init(struct mt7996_de
+ 	if (!mt7996_has_hwrro(dev))
+ 		return;
+ 
+-	INIT_LIST_HEAD(&dev->wed_rro.page_cache);
+-	for (i = 0; i < ARRAY_SIZE(dev->wed_rro.page_map); i++)
+-		INIT_LIST_HEAD(&dev->wed_rro.page_map[i]);
+-
+ 	if (!is_mt7996(&dev->mt76)) {
+ 		reg = MT_RRO_MSDU_PG_SEG_ADDR0;
+ 
+@@ -1498,7 +1494,7 @@ int mt7996_global_wcid_init(struct mt799
+ 
+ static int mt7996_init_hardware(struct mt7996_dev *dev)
+ {
+-	int ret;
++	int ret, i;
+ 
+ 	mt76_wr(dev, MT_INT_SOURCE_CSR, ~0);
+ 	if (is_mt7992(&dev->mt76)) {
+@@ -1509,6 +1505,9 @@ static int mt7996_init_hardware(struct m
+ 	INIT_WORK(&dev->init_work, mt7996_init_work);
+ 	INIT_WORK(&dev->wed_rro.work, mt7996_wed_rro_work);
+ 	INIT_LIST_HEAD(&dev->wed_rro.poll_list);
++	INIT_LIST_HEAD(&dev->wed_rro.page_cache);
++	for (i = 0; i < ARRAY_SIZE(dev->wed_rro.page_map); i++)
++		INIT_LIST_HEAD(&dev->wed_rro.page_map[i]);
+ 	spin_lock_init(&dev->wed_rro.lock);
+ 
+ 	ret = mt7996_variant_type_init(dev);

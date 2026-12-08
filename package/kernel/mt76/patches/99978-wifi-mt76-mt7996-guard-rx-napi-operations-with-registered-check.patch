@@ -1,0 +1,123 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: guard RX NAPI operations with napi_registered
+
+Not every allocated RX queue registers a host NAPI instance (for
+example, offload-owned RRO or TX-free queues). Calling napi_disable(),
+napi_enable(), or napi_schedule() on an unregistered NAPI during reset
+or IRQ tasklet handling corrupts NAPI state.
+
+Check test_bit(i, &mdev->napi_registered) before disabling, enabling,
+or scheduling RX NAPIs in mt7996_mac_restart(), mt7996_mac_reset_work(),
+and mt7996_irq_tasklet(), and drop redundant q_rx[i].ndesc checks
+already performed by mt76_for_each_q_rx().
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2321,12 +2321,14 @@ mt7996_mac_restart(struct mt7996_dev *de
+ 	}
+ 
+ 	mt76_for_each_q_rx(mdev, i) {
++		if (!test_bit(i, &mdev->napi_registered))
++			continue;
++
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
+ 			continue;
+ 
+-		if (mdev->q_rx[i].ndesc)
+-			napi_disable(&dev->mt76.napi[i]);
++		napi_disable(&dev->mt76.napi[i]);
+ 	}
+ 	napi_disable(&dev->mt76.tx_napi);
+ 
+@@ -2344,18 +2346,19 @@ mt7996_mac_restart(struct mt7996_dev *de
+ 
+ enable_napi:
+ 	mt76_for_each_q_rx(mdev, i) {
++		if (!test_bit(i, &mdev->napi_registered))
++			continue;
++
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
+ 			continue;
+ 
+-		if (mdev->q_rx[i].ndesc) {
+-			if (!ret && npu_rro_reset &&
+-			    mt76_queue_is_wed_rro(&mdev->q_rx[i])) {
+-				__set_bit(i, rro_napi);
+-				continue;
+-			}
+-			napi_enable(&dev->mt76.napi[i]);
++		if (!ret && npu_rro_reset &&
++		    mt76_queue_is_wed_rro(&mdev->q_rx[i])) {
++			__set_bit(i, rro_napi);
++			continue;
+ 		}
++		napi_enable(&dev->mt76.napi[i]);
+ 	}
+ 	if (ret)
+ 		goto out;
+@@ -2471,6 +2474,9 @@ out:
+ 
+ 	if (!ret) {
+ 		mt76_for_each_q_rx(mdev, i) {
++			if (!test_bit(i, &mdev->napi_registered))
++				continue;
++
+ 			if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 			    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
+ 				continue;
+@@ -2704,6 +2710,9 @@ void mt7996_mac_reset_work(struct work_s
+ 
+ 	mt76_worker_disable(&dev->mt76.tx_worker);
+ 	mt76_for_each_q_rx(&dev->mt76, i) {
++		if (!test_bit(i, &dev->mt76.napi_registered))
++			continue;
++
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
+ 			continue;
+@@ -2778,6 +2787,9 @@ out:
+ 	}
+ 
+ 	mt76_for_each_q_rx(&dev->mt76, i) {
++		if (!test_bit(i, &dev->mt76.napi_registered))
++			continue;
++
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
+ 			continue;
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -758,13 +758,16 @@ static void mt7996_irq_tasklet(struct ta
+ 		mtk_wed_device_irq_set_mask(wed_hif2, 0);
+ 		intr1 = mtk_wed_device_irq_get(wed_hif2,
+ 					       dev->mt76.mmio.irqmask);
+-		if (intr1 & MT_INT_RX_TXFREE_EXT)
++		if ((intr1 & MT_INT_RX_TXFREE_EXT) &&
++		    test_bit(MT_RXQ_TXFREE_BAND2, &dev->mt76.napi_registered))
+ 			napi_schedule(&dev->mt76.napi[MT_RXQ_TXFREE_BAND2]);
+ 
+-		if (intr1 & MT_INT_RX_DONE_BAND2_EXT)
++		if ((intr1 & MT_INT_RX_DONE_BAND2_EXT) &&
++		    test_bit(MT_RXQ_BAND2, &dev->mt76.napi_registered))
+ 			napi_schedule(&dev->mt76.napi[MT_RXQ_BAND2]);
+ 
+-		if (intr1 & MT_INT_RX_TXFREE_BAND1_EXT)
++		if ((intr1 & MT_INT_RX_TXFREE_BAND1_EXT) &&
++		    test_bit(MT_RXQ_BAND1_WA, &dev->mt76.napi_registered))
+ 			napi_schedule(&dev->mt76.napi[MT_RXQ_BAND1_WA]);
+ 	}
+ 
+@@ -799,7 +802,8 @@ static void mt7996_irq_tasklet(struct ta
+ 		napi_schedule(&dev->mt76.tx_napi);
+ 
+ 	for (i = 0; i < __MT_RXQ_MAX; i++) {
+-		if ((intr & MT_INT_RX(i)))
++		if ((intr & MT_INT_RX(i)) &&
++		    test_bit(i, &dev->mt76.napi_registered))
+ 			napi_schedule(&dev->mt76.napi[i]);
+ 	}
+ 

@@ -1,0 +1,251 @@
+From: StanleyYP Wang <StanleyYP.Wang@mediatek.com>
+Date: Fri, 17 May 2024 14:49:50 +0800
+Subject: [PATCH] wifi: mt76: mt7996: trigger channel calibration for DFS links
+
+Trigger online channel calibration (CH_SWITCH_NORMAL) when a station
+associates on an active DFS channel and when an AP completes a channel
+switch while its PHY was in CAC. Without this, 5 GHz DFS links can skip
+DPD calibration and suffer high PER during throughput tests.
+
+Adapted from MediaTek Logan SDK patches 0056 and 0037:
+- Track deferred DFS calibration per PHY via phy->dfs_cal_pending (set
+  only on a successful UNI_CHANNEL_SWITCH with CH_SWITCH_DFS on a
+  cfg80211_chandef_dfs_usable() chandef, excluding both non-radar NO_IR
+  channels and NL80211_DFS_UNAVAILABLE NOL channels, and cleared on any
+  subsequent non-DFS UNI_CHANNEL_SWITCH).
+- Restrict the STA CH_SWITCH_NORMAL override strictly to
+  UNI_CHANNEL_SWITCH while !phy->mt76->radar_enabled (guarding an AP
+  sharing the same PHY during CAC) and cfg80211_chandef_dfs_usable().
+- When a non-TDLS station link associates or resumes on its assigned
+  operating chanctx while not off-channel and dfs_cal_pending is set
+  (covering both initial association and late-activated MLD links),
+  re-issue UNI_CHANNEL_SWITCH with CH_SWITCH_NORMAL via a shared
+  switch-reason helper, and check associated STA links when returning
+  from off-channel.
+- Keep the post-CAC AP recalibration inside dev->mt76.mutex in
+  mt7996_post_channel_switch() by invoking mt7996_set_channel() only for
+  AP interfaces whose active chandef matches the switched channel while
+  not in MCU reset.
+
+Signed-off-by: StanleyYP Wang <StanleyYP.Wang@mediatek.com>
+[Yanghan Ye: rewrite STA DFS calibration gating with phy->dfs_cal_pending and guard AP post-CAC recalibration]
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1270,6 +1270,11 @@ mt7996_post_channel_switch(struct ieee80
+ 	ieee80211_iterate_stations_mtx(hw, mt7996_mcu_update_sta_rec_bw, link);
+ 
+ 	ret = mt7996_mcu_rdd_resume_tx(phy);
++	if (!ret && vif->type == NL80211_IFTYPE_AP &&
++	    phy->mt76->dfs_state == MT_DFS_STATE_CAC &&
++	    !test_bit(MT76_MCU_RESET, &dev->mphy.state) &&
++	    cfg80211_chandef_identical(&phy->mt76->chandef, chandef))
++		ret = mt7996_set_channel(phy->mt76);
+ 
+ out:
+ 	mutex_unlock(&dev->mt76.mutex);
+@@ -1636,6 +1641,29 @@ mt7996_mac_sta_add(struct mt7996_dev *de
+ 	return err;
+ }
+ 
++static void
++mt7996_sta_link_dfs_cal(struct ieee80211_vif *vif, struct ieee80211_sta *sta,
++			struct mt7996_vif_link *link)
++{
++	struct mt7996_phy *phy;
++	int err;
++
++	if (vif->type != NL80211_IFTYPE_STATION || sta->tdls || !link)
++		return;
++
++	phy = mt7996_vif_link_phy(link);
++	if (!phy || phy->mt76->offchannel || phy->mt76->radar_enabled ||
++	    !phy->dfs_cal_pending ||
++	    phy->mt76->chanctx != (struct mt76_chanctx *)link->mt76.ctx->drv_priv)
++		return;
++
++	err = __mt7996_mcu_set_chan_info(phy, UNI_CHANNEL_SWITCH, true);
++	if (err)
++		dev_warn_ratelimited(phy->dev->mt76.dev,
++				     "failed to trigger STA DFS calibration on band %u: %d\n",
++				     phy->mt76->band_idx, err);
++}
++
+ static int
+ mt7996_mac_sta_links_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 			   struct ieee80211_sta *sta, unsigned long links,
+@@ -1673,6 +1701,7 @@ mt7996_mac_sta_links_event(struct mt7996
+ 				return err;
+ 
+ 			msta_link->wcid.tx_info |= MT_WCID_TX_INFO_SET;
++			mt7996_sta_link_dfs_cal(vif, sta, link);
+ 			break;
+ 		case MT76_STA_EVENT_AUTHORIZE:
+ 			err = mt7996_mcu_add_sta(dev, link_conf, link_sta,
+@@ -1938,6 +1967,7 @@ mt7996_mac_sta_links_sync(struct mt7996_
+ 			return err;
+ 
+ 		msta_link->wcid.tx_info |= MT_WCID_TX_INFO_SET;
++		mt7996_sta_link_dfs_cal(vif, sta, link);
+ 	}
+ 
+ 	mt7996_mac_sta_links_set_keys(dev, vif, sta, links & add);
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -4881,7 +4881,81 @@ int mt7996_mcu_rdd_background_enable(str
+ 	return mt7996_mcu_rdd_cmd(dev, RDD_START, rdd_idx, region);
+ }
+ 
+-int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
++struct mt7996_sta_dfs_iter_data {
++	struct mt7996_dev *dev;
++	struct mt7996_phy *phy;
++	bool has_assoc_sta;
++};
++
++static void
++mt7996_sta_dfs_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
++{
++	struct mt7996_sta_dfs_iter_data *data = priv;
++	unsigned long links;
++	unsigned int link_id;
++
++	if (data->has_assoc_sta || vif->type != NL80211_IFTYPE_STATION ||
++	    !vif->cfg.assoc)
++		return;
++
++	links = vif->active_links ?: BIT(0);
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		struct mt7996_vif_link *link;
++
++		link = mt7996_vif_link(data->dev, vif, link_id);
++		if (!link || !link->mt76.ctx)
++			continue;
++
++		if ((struct mt76_chanctx *)link->mt76.ctx->drv_priv ==
++		    data->phy->mt76->chanctx) {
++			data->has_assoc_sta = true;
++			return;
++		}
++	}
++}
++
++static bool mt7996_phy_has_assoc_sta(struct mt7996_phy *phy)
++{
++	struct mt7996_sta_dfs_iter_data data = {
++		.dev = phy->dev,
++		.phy = phy,
++	};
++
++	ieee80211_iterate_active_interfaces_atomic(phy->mt76->hw,
++						   IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER,
++						   mt7996_sta_dfs_iter, &data);
++
++	return data.has_assoc_sta;
++}
++
++static u8
++mt7996_mcu_chan_switch_reason(struct mt7996_phy *phy, u16 tag, bool sta_dfs_cal)
++{
++	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
++
++	if (phy->mt76->hw->conf.flags & IEEE80211_CONF_MONITOR &&
++	    !phy->mt76->offchannel)
++		return CH_SWITCH_NORMAL;
++
++	if (phy->mt76->offchannel || !phy->mt76->chanctx)
++		return CH_SWITCH_SCAN_BYPASS_DPD;
++
++	if (!cfg80211_reg_can_beacon(phy->mt76->hw->wiphy, chandef,
++				     NL80211_IFTYPE_AP)) {
++		if (tag == UNI_CHANNEL_SWITCH && !phy->mt76->radar_enabled &&
++		    cfg80211_chandef_dfs_usable(phy->mt76->hw->wiphy,
++						chandef) &&
++		    (sta_dfs_cal || mt7996_phy_has_assoc_sta(phy)))
++			return CH_SWITCH_NORMAL;
++
++		return CH_SWITCH_DFS;
++	}
++
++	return CH_SWITCH_NORMAL;
++}
++
++int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag,
++			       bool sta_dfs_cal)
+ {
+ 	static const u8 ch_band[] = {
+ 		[NL80211_BAND_2GHZ] = 0,
+@@ -4892,6 +4966,7 @@ int mt7996_mcu_set_chan_info(struct mt79
+ 	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
+ 	int freq1 = chandef->center_freq1;
+ 	u8 band_idx = phy->mt76->band_idx;
++	int ret;
+ 	struct {
+ 		/* fixed field */
+ 		u8 __rsv[4];
+@@ -4922,21 +4997,12 @@ int mt7996_mcu_set_chan_info(struct mt79
+ 		.bw = mt76_connac_chan_bw(chandef),
+ 		.tx_path_num = hweight16(phy->mt76->chainmask),
+ 		.rx_path = mt7996_rx_chainmask(phy) >> dev->chainshift[band_idx],
++		.switch_reason = mt7996_mcu_chan_switch_reason(phy, tag,
++							       sta_dfs_cal),
+ 		.band_idx = band_idx,
+ 		.channel_band = ch_band[chandef->chan->band],
+ 	};
+ 
+-	if (phy->mt76->hw->conf.flags & IEEE80211_CONF_MONITOR &&
+-	    !phy->mt76->offchannel)
+-		req.switch_reason = CH_SWITCH_NORMAL;
+-	else if (phy->mt76->offchannel || !phy->mt76->chanctx)
+-		req.switch_reason = CH_SWITCH_SCAN_BYPASS_DPD;
+-	else if (!cfg80211_reg_can_beacon(phy->mt76->hw->wiphy, chandef,
+-					  NL80211_IFTYPE_AP))
+-		req.switch_reason = CH_SWITCH_DFS;
+-	else
+-		req.switch_reason = CH_SWITCH_NORMAL;
+-
+ 	if (tag == UNI_CHANNEL_SWITCH)
+ 		req.rx_path = hweight8(req.rx_path);
+ 
+@@ -4946,8 +5012,20 @@ int mt7996_mcu_set_chan_info(struct mt79
+ 		req.center_ch2 = ieee80211_frequency_to_channel(freq2);
+ 	}
+ 
+-	return mt76_mcu_send_msg(&dev->mt76, MCU_WMWA_UNI_CMD(CHANNEL_SWITCH),
+-				 &req, sizeof(req), true);
++	ret = mt76_mcu_send_msg(&dev->mt76, MCU_WMWA_UNI_CMD(CHANNEL_SWITCH),
++				&req, sizeof(req), true);
++	if (!ret && tag == UNI_CHANNEL_SWITCH)
++		phy->dfs_cal_pending =
++			req.switch_reason == CH_SWITCH_DFS &&
++			cfg80211_chandef_dfs_usable(phy->mt76->hw->wiphy,
++						    chandef);
++
++	return ret;
++}
++
++int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
++{
++	return __mt7996_mcu_set_chan_info(phy, tag, false);
+ }
+ 
+ int mt7996_mcu_set_punct(struct mt7996_phy *phy)
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -471,6 +471,7 @@ struct mt7996_phy {
+ 	bool rdd_tx_paused;
+ 	bool sku_path_en;
+ 	bool offchan_bcn_stopped;
++	bool dfs_cal_pending;
+ };
+ 
+ struct mt7996_dev {
+@@ -874,6 +875,8 @@ int mt7996_mcu_add_rate_ctrl(struct mt79
+ 			     struct ieee80211_vif *vif, u8 link_id,
+ 			     bool changed);
+ int mt7996_set_channel(struct mt76_phy *mphy);
++int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag,
++			       bool sta_dfs_cal);
+ int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag);
+ int mt7996_mcu_set_punct(struct mt7996_phy *phy);
+ int mt7996_mcu_set_tx(struct mt7996_dev *dev, struct ieee80211_vif *vif,

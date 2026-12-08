@@ -1,24 +1,27 @@
 From: Yanghan Ye <yyh94306@gmail.com>
-Subject: [PATCH] wifi: mt76: mt7996: prefer faster primary HIF for NPU offload
+Subject: [PATCH] wifi: mt76: mt7996: support single-HIF NPU offload
 
-With Airoha EN7581 NPU offload on MT7996, dual-HIF mode routes Band 2
-(6 GHz) RRO/TX ring traffic onto HIF2 (WFDMA0_PCIE1). On boards such as
-Gemtek XR1710G/W1700K where HIF1 is wired to a faster PCIe0 Gen3 x2 link
-(15.75 Gbps) and HIF2 is wired to a slower PCIe2 Gen2 x1 link (4.0 Gbps),
-attaching HIF2 throttles 6 GHz traffic to the 4.0 Gbps Gen2 x1 ceiling
-(~3.4 Gbps effective) while leaving the Gen3 x2 primary link underused.
+MT7996 Airoha NPU offload previously assumed dual-HIF wiring, hardcoding
+TX ring offsets 0x120 (ring 18) and 0x150 + hif1_ofs (ring 21 on HIF2)
+and always passing dual-PCIe port types (2 or 3) to the NPU.
 
-Initialize NPU offload before deciding whether to attach HIF2 so non-NPU
-fallbacks still retain dual-HIF mode. When NPU offload is active on an
-MT7996 primary PCI domain supported in single-PCIe mode (0 or 1) and
-HIF2 has strictly lower available PCIe bandwidth than HIF1, skip HIF2,
-clear MT_PCIE_RECOG_ID, pass the matching single-PCIe port type (0 or 1)
-to the NPU, and wire single-HIF NPU TX queues onto WFDMA0 ring 19
-(TXQ 0 / NPU idx 2) and ring 18 (TXQ 1 / NPU idx 0) consistently across
-dma.c, init.c, and npu.c.
+Add single-HIF NPU support for MT7996 attached to a verified Airoha
+EN7581 PCIe controller (airoha,en7581-pcie, domains 0 or 1):
+- Define named NPU PCIe port-type constants and pass
+  MT7996_NPU_PORT_SINGLE_PCIE0/1 when HIF2 is absent on a verified
+  EN7581 PCIe0/PCIe1 root port.
+- Configure single-HIF NPU TX queues onto WFDMA0 ring 19 (TXQ 0 / NPU
+  idx 2) and ring 18 (TXQ 1 / NPU idx 0), updating prefetch, WFDMA host
+  routing (clearing BAND*_PCIE1 and RING3 redirection), and AXI read
+  outstanding count accordingly.
+- Derive NPU TX ring PCIe addresses from MT_TXQ_ID() * MT_RING_SIZE so
+  dual-HIF keeps rings 18 and 21 + hif1_ofs while single-HIF uses rings
+  18 and 19.
+- Keep Band 1 on its dedicated DMA TXQ instead of sharing Band 0 when
+  NPU offload is active without HIF2.
 
-Assisted-by: Codex:GPT-6.2-astra
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
 @@ -147,6 +147,12 @@ static void mt7996_dma_config(struct mt7
@@ -104,91 +107,71 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (err) {
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -61,7 +61,24 @@ static void mt7996_put_hif2(struct mt799
- 	kfree(hif);
- }
+@@ -5,12 +5,39 @@
  
--static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev)
-+static bool mt7996_pci_skip_hif2(struct pci_dev *pdev, struct device *supplier,
-+				 bool npu_active)
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pci.h>
+ 
+ #include "mt7996.h"
+ #include "mac.h"
+ #include "../trace.h"
+ 
++enum mt7996_npu_port_type {
++	MT7996_NPU_PORT_SINGLE_PCIE0 = 0,
++	MT7996_NPU_PORT_SINGLE_PCIE1 = 1,
++	MT7996_NPU_PORT_DUAL_PCIE0 = 2,
++	MT7996_NPU_PORT_DUAL_PCIE1 = 3,
++};
++
++static int mt7996_npu_single_hif_port_type(struct pci_dev *pdev)
 +{
-+	u32 hif1_bw, hif2_bw;
++	struct pci_host_bridge *host = pci_find_host_bridge(pdev->bus);
++	struct device *ctrl = host ? host->dev.parent : NULL;
 +
-+	if (!IS_ENABLED(CONFIG_MT7996_NPU) || !npu_active ||
-+	    pdev->device != MT7996_DEVICE_ID ||
-+	    (pci_domain_nr(pdev->bus) != 0 && pci_domain_nr(pdev->bus) != 1))
-+		return false;
++	if (!ctrl || !of_device_is_compatible(ctrl->of_node,
++					      "airoha,en7581-pcie"))
++		return -ENODEV;
 +
-+	hif1_bw = pcie_bandwidth_available(pdev, NULL, NULL, NULL);
-+	hif2_bw = pcie_bandwidth_available(to_pci_dev(supplier), NULL, NULL, NULL);
-+
-+	return hif1_bw && hif2_bw && hif2_bw < hif1_bw;
++	switch (pci_domain_nr(pdev->bus)) {
++	case 0:
++		return MT7996_NPU_PORT_SINGLE_PCIE0;
++	case 1:
++		return MT7996_NPU_PORT_SINGLE_PCIE1;
++	default:
++		return -ENODEV;
++	}
 +}
 +
-+static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev,
-+					       bool npu_active)
- {
- 	struct mt7996_hif *hif, *copy;
- 	struct pci_dev *tmp_pdev;
-@@ -102,6 +119,16 @@ static struct mt7996_hif *mt7996_pci_ini
- 	if (!hif)
- 		goto error_unlock;
- 
-+	if (mt7996_pci_skip_hif2(pdev, supplier, npu_active)) {
-+		dev_info(&pdev->dev,
-+			 "skipping slower secondary HIF (%s) for NPU single-HIF mode\n",
-+			 dev_name(supplier));
-+		writel(0, pcim_iomap_table(pdev)[0] + MT_PCIE_RECOG_ID);
-+		device_unlock(supplier);
-+		put_device(supplier);
-+		return NULL;
-+	}
-+
- 	copy = kmemdup(hif, sizeof(*hif), GFP_KERNEL);
- 	if (!copy) {
- 		ret = -ENOMEM;
-@@ -154,8 +181,9 @@ static int mt7996_pci_probe(struct pci_d
+ static LIST_HEAD(hif_list);
+ static DEFINE_SPINLOCK(hif_lock);
+ static u32 hif_idx;
+@@ -154,7 +181,7 @@ static int mt7996_pci_probe(struct pci_d
  	struct pci_dev *hif2_dev;
  	struct mt7996_hif *hif2;
  	struct mt7996_dev *dev;
 -	int irq, hif2_irq, ret;
-+	int irq, hif2_irq, domain, ret;
++	int irq, hif2_irq, port_type, ret;
  	struct mt76_dev *mdev;
-+	bool npu_probed = false;
  
  	ret = pcim_enable_device(pdev);
- 	if (ret)
-@@ -192,15 +220,31 @@ static int mt7996_pci_probe(struct pci_d
- 	dev->hif2_irq = -1;
- 	mdev->tx_napi_registered = false;
- 	mt7996_wfsys_reset(dev);
--	hif2 = mt7996_pci_init_hif2(pdev);
-+	domain = pci_domain_nr(pdev->bus);
-+	if (is_mt7996(mdev) && (domain == 0 || domain == 1)) {
-+		mt76_npu_init(mdev, pci_resource_start(pdev, 0),
-+			      domain ? 3 : 2);
-+		npu_probed = true;
-+	}
-+
-+	hif2 = mt7996_pci_init_hif2(pdev, mt76_npu_device_active(mdev));
- 	if (IS_ERR(hif2)) {
- 		ret = PTR_ERR(hif2);
- 		goto free_device;
+@@ -199,8 +226,17 @@ static int mt7996_pci_probe(struct pci_d
  	}
  	dev->hif2 = hif2;
  
 -	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
 -		      pci_domain_nr(pdev->bus) ? 3 : 2);
-+	if (dev->hif2) {
-+		if (!npu_probed)
++	if (dev->hif2 || !is_mt7996(mdev)) {
++		port_type = pci_domain_nr(pdev->bus) ?
++			    MT7996_NPU_PORT_DUAL_PCIE1 :
++			    MT7996_NPU_PORT_DUAL_PCIE0;
++		mt76_npu_init(mdev, pci_resource_start(pdev, 0), port_type);
++	} else {
++		port_type = mt7996_npu_single_hif_port_type(pdev);
++		if (port_type >= 0)
 +			mt76_npu_init(mdev, pci_resource_start(pdev, 0),
-+				      domain ? 3 : 2);
-+	} else if (is_mt7996(mdev) && (domain == 0 || domain == 1)) {
-+		if (mt76_npu_device_active(mdev))
-+			mdev->mmio.npu_type = domain;
-+	} else if (!is_mt7996(mdev)) {
-+		mt76_npu_init(mdev, pci_resource_start(pdev, 0),
-+			      domain ? 3 : 2);
++				      port_type);
 +	}
  
  	ret = mt7996_mmio_wed_init(dev, pdev, false, &irq);

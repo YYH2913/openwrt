@@ -1,0 +1,159 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: fix MLD VIF and station accounting in ethtool stats
+
+mt7996_get_et_stats() looked up only mvif->deflink's PHY (returning
+early with all zeros for an MLD VIF whose deflink has no bound channel
+context) and matched stations via deflink.mt76.idx while aggregating
+only each station's deflink WCID.
+
+For MLD VIFs, iterate vif->active_links (or vif->valid_links when
+active_links is zero, e.g. MLD AP) via mt7996_vif_link() under
+dev->mt76.mutex to pick the lowest-numbered link with a bound PHY for
+band-specific MIB counters, preserving the deflink lookup for non-MLD
+VIFs. When no link has a bound PHY, fall back to a zeroed MIB template
+and serve the already-cached device-wide dev->tx_amsdu[] counts without
+triggering extra MMIO, while still populating owned station totals at
+their exact slots. Match stations by their owning mt7996_vif pointer
+and accumulate every configured link WCID (sta->valid_links, or
+msta->deflink_id for non-MLD stations) once so traffic accumulated on
+any link of a VIF's stations is included.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -3063,20 +3063,36 @@ int mt7996_get_et_sset_count(struct ieee
+ 	return 0;
+ }
+ 
++struct mt7996_ethtool_worker_info {
++	struct mt76_ethtool_worker_info wi;
++	struct mt7996_vif *mvif;
++};
++
+ static void mt7996_ethtool_worker(void *wi_data, struct ieee80211_sta *sta)
+ {
+-	struct mt76_ethtool_worker_info *wi = wi_data;
++	struct mt7996_ethtool_worker_info *info = wi_data;
+ 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
+ 	struct mt7996_sta_link *msta_link;
++	unsigned long links = sta->valid_links;
++	unsigned int link_id;
+ 
+-	if (msta->vif->deflink.mt76.idx != wi->idx)
++	if (msta->vif != info->mvif)
+ 		return;
+ 
+-	msta_link = mt7996_sta_link(msta, msta->deflink_id);
+-	if (!msta_link)
++	if (!links) {
++		msta_link = mt7996_sta_link(msta, msta->deflink_id);
++		if (msta_link)
++			mt76_ethtool_worker(&info->wi, &msta_link->wcid.stats,
++					    true);
+ 		return;
++	}
+ 
+-	mt76_ethtool_worker(wi, &msta_link->wcid.stats, true);
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		msta_link = mt7996_sta_link(msta, link_id);
++		if (!msta_link)
++			continue;
++		mt76_ethtool_worker(&info->wi, &msta_link->wcid.stats, true);
++	}
+ }
+ 
+ static
+@@ -3084,23 +3100,48 @@ void mt7996_get_et_stats(struct ieee8021
+ 			 struct ieee80211_vif *vif,
+ 			 struct ethtool_stats *stats, u64 *data)
+ {
++	static const struct mt76_mib_stats zero_mib;
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+ 	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
+-	struct mt7996_phy *phy = mt7996_vif_link_phy(&mvif->deflink);
+-	struct mt76_mib_stats *mib = &phy->mib;
+-	struct mt76_ethtool_worker_info wi = {
+-		.data = data,
+-		.idx = mvif->deflink.mt76.idx,
++	struct mt7996_phy *phy;
++	const struct mt76_mib_stats *mib;
++	struct mt7996_ethtool_worker_info info = {
++		.wi = {
++			.data = data,
++		},
++		.mvif = mvif,
+ 	};
++	unsigned long links;
+ 	/* See mt7996_ampdu_stat_read_phy, etc */
+ 	int i, ei = 0;
+ 
+-	if (!phy)
+-		return;
+-
+ 	mutex_lock(&dev->mt76.mutex);
+ 
+-	mt7996_mac_update_stats(phy);
++	links = vif->active_links ?: vif->valid_links;
++	phy = NULL;
++	if (!links) {
++		phy = mt7996_vif_link_phy(&mvif->deflink);
++	} else {
++		unsigned int link_id;
++
++		for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++			struct mt7996_vif_link *link;
++
++			link = mt7996_vif_link(dev, vif, link_id);
++			if (!link)
++				continue;
++			phy = mt7996_vif_link_phy(link);
++			if (phy)
++				break;
++		}
++	}
++
++	if (phy) {
++		mt7996_mac_update_stats(phy);
++		mib = &phy->mib;
++	} else {
++		mib = &zero_mib;
++	}
+ 
+ 	data[ei++] = mib->tx_ampdu_cnt;
+ 	data[ei++] = mib->tx_stop_q_empty_cnt;
+@@ -3113,8 +3154,8 @@ void mt7996_get_et_stats(struct ieee8021
+ 
+ 	/* Tx ampdu stat */
+ 	for (i = 0; i < MT7996_TX_AGG_CNT_NUM - 1; i++)
+-		data[ei++] = phy->mt76->aggr_stats[i];
+-	data[ei++] = phy->mib.ba_miss_cnt;
++		data[ei++] = phy ? phy->mt76->aggr_stats[i] : 0;
++	data[ei++] = mib->ba_miss_cnt;
+ 
+ 	/* Tx Beamformer monitor */
+ 	data[ei++] = mib->tx_bf_ibf_ppdu_cnt;
+@@ -3158,18 +3199,18 @@ void mt7996_get_et_stats(struct ieee8021
+ 	data[ei++] = mib->rx_pfdrop_cnt;
+ 	data[ei++] = mib->rx_vec_queue_overflow_drop_cnt;
+ 	data[ei++] = mib->rx_ba_cnt;
+-	data[ei++] = phy->mt76->aggr_stats[MT7996_TX_AGG_CNT_NUM - 1];
++	data[ei++] = phy ? phy->mt76->aggr_stats[MT7996_TX_AGG_CNT_NUM - 1] : 0;
+ 
+ 	/* Add values for all stations owned by this vif */
+-	wi.initial_stat_idx = ei;
+-	ieee80211_iterate_stations_atomic(hw, mt7996_ethtool_worker, &wi);
++	info.wi.initial_stat_idx = ei;
++	ieee80211_iterate_stations_atomic(hw, mt7996_ethtool_worker, &info);
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+ 
+-	if (wi.sta_count == 0)
++	if (info.wi.sta_count == 0)
+ 		return;
+ 
+-	ei += wi.worker_stat_count;
++	ei += info.wi.worker_stat_count;
+ 	if (ei != MT7996_SSTATS_LEN)
+ 		dev_err(dev->mt76.dev, "ei: %d  MT7996_SSTATS_LEN: %d",
+ 			ei, (int)MT7996_SSTATS_LEN);

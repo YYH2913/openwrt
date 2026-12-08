@@ -1,0 +1,127 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: preserve NPU RX ring ownership on cold boot and reset
+
+When Airoha NPU offload is active on MT7996/MT7992, the NPU firmware
+manages both the hardware RRO rings (using NPU-allocated descriptor
+rings bound in mt7996_npu_rxd_init() / mt7992_npu_rxd_init()) and the
+MT_NPU_Q_TXFREE ring (MT_RXQ_TXFREE_BAND0 on MT7996, MT_RXQ_MAIN_WA on
+MT7992, using the host-allocated q->desc_dma ring whose descriptors and
+cpu_idx are populated by NPU firmware after mt7996_npu_rx_event_init()).
+
+Fix the remaining host/NPU ring ownership gaps:
+- Restrict MT_NPU_Q_TXFREE(0) tagging on MT_RXQ_TXFREE_BAND0 to MT7996,
+  matching mt7996_npu_rx_event_init().
+- Skip MT_NPU_Q_TXFREE queues in mt76_dma_init() and
+  mt76_dma_rx_cleanup() so the host does not register a NAPI poller,
+  fill host page-pool buffers, or advance cpu_idx on an NPU-owned ring.
+- Return early from mt7996_dma_rro_start() when NPU is active so host
+  RRO startup does not overwrite live NPU-owned RRO rings.
+- Return early from mt76_dma_rx_reset() before touching descriptors for
+  NPU-owned RRO and TX-free queues.
+- In mt7996_dma_reset() (invoked after mt7996_dma_quiesce() on full
+  restart, and after mt7996_npu_hw_stop() plus firmware
+  MT_MCU_CMD_RESET_DONE on L1 SER), preserve NPU-owned RRO ring bases
+  on L1 SER for both MT7996 and MT7992 as well as on MT7996 full reset
+  (rebuilt via mt76_dma_queue_reset_addr()), while keeping
+  mt76_queue_reset() for MT7992 full reset (to restore ring_size after
+  wfsys_reset) and for MT_NPU_Q_TXFREE (whose desc_base and ring_size
+  are programmed by the host before handoff to NPU).
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/dma.c
++++ b/dma.c
+@@ -993,6 +993,9 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev
+ 		return;
+ 	}
+ 
++	if (mt76_queue_is_npu_txfree(q))
++		return;
++
+ 	do {
+ 		spin_lock_bh(&q->lock);
+ 		buf = mt76_dma_dequeue(dev, q, true, NULL, NULL, &more, NULL);
+@@ -1030,6 +1033,10 @@ mt76_dma_rx_reset(struct mt76_dev *dev,
+ 	if (!q->ndesc)
+ 		return;
+ 
++	if (mt76_queue_is_npu_txfree(q) ||
++	    (mt76_npu_device_active(dev) && mt76_queue_is_wed_rro(q)))
++		return;
++
+ 	if (!mt76_queue_is_wed_rro_ind(q) &&
+ 	    !mt76_queue_is_wed_rro_rxdmad_c(q) && !mt76_queue_is_npu(q)) {
+ 		int i;
+@@ -1050,13 +1057,6 @@ mt76_dma_rx_reset(struct mt76_dev *dev,
+ 	    mt76_queue_is_wed_rro(q))
+ 		return;
+ 
+-	if (mt76_npu_device_active(dev) &&
+-	    mt76_queue_is_wed_rro(q))
+-		return;
+-
+-	if (mt76_queue_is_npu_txfree(q))
+-		return;
+-
+ 	mt76_dma_sync_idx(dev, q);
+ 	if (mt76_queue_is_npu(q))
+ 		mt76_npu_fill_rx_queue(dev, q);
+@@ -1262,7 +1262,8 @@ mt76_dma_init(struct mt76_dev *dev,
+ 	init_completion(&dev->mmio.wed_reset_complete);
+ 
+ 	mt76_for_each_q_rx(dev, i) {
+-		if (mt76_queue_is_wed_rro(&dev->q_rx[i]))
++		if (mt76_queue_is_wed_rro(&dev->q_rx[i]) ||
++		    mt76_queue_is_npu_txfree(&dev->q_rx[i]))
+ 			continue;
+ 
+ 		mt76_dma_rx_queue_init(dev, i, poll);
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -657,6 +657,9 @@ void mt7996_dma_rro_start(struct mt7996_
+ 		return;
+ 	}
+ 
++	if (mt76_npu_device_active(&dev->mt76))
++		return;
++
+ 	if (is_mt7996(&dev->mt76)) {
+ 		mt76_queue_rx_init(dev, MT_RXQ_MSDU_PAGE_BAND1,
+ 				   mt76_dma_rx_poll);
+@@ -680,8 +683,7 @@ void mt7996_dma_rro_start(struct mt7996_
+ 				   mt76_dma_rx_poll);
+ 	}
+ 
+-	if (!mt76_npu_device_active(&dev->mt76))
+-		mt7996_irq_enable(dev, MT_INT_RRO_RX_DONE);
++	mt7996_irq_enable(dev, MT_INT_RRO_RX_DONE);
+ }
+ 
+ int mt7996_dma_init(struct mt7996_dev *dev)
+@@ -915,7 +917,8 @@ int mt7996_dma_init(struct mt7996_dev *d
+ 				/* tx free notify event from WA for band0 */
+ 				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].flags = MT_WED_Q_TXFREE;
+ 				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].wed = wed;
+-			} else if (mt76_npu_device_active(&dev->mt76)) {
++			} else if (is_mt7996(&dev->mt76) &&
++				   mt76_npu_device_active(&dev->mt76)) {
+ 				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].flags = MT_NPU_Q_TXFREE(0);
+ 			}
+ 
+@@ -1097,10 +1100,13 @@ void mt7996_dma_reset(struct mt7996_dev
+ 	mt76_for_each_q_rx(&dev->mt76, i) {
+ 		struct mt76_queue *q = &dev->mt76.q_rx[i];
+ 
+-		/* Rebuild NPU-owned RRO rings after firmware is ready, using
+-		 * the NPU descriptor bases rather than the host allocations.
++		/* Preserve NPU-owned RRO ring bases across resets; MT7996 full
++		 * reset rebuilds all registers in mt7996_npu_rxd_init(), while
++		 * L1 SER preserves ring_size and rebinds desc_base on both
++		 * MT7996 and MT7992. MT7992 full reset still needs
++		 * mt76_queue_reset() to restore ring_size after wfsys_reset.
+ 		 */
+-		if (force && is_mt7996(&dev->mt76) &&
++		if ((!force || is_mt7996(&dev->mt76)) &&
+ 		    mt76_npu_device_active(&dev->mt76) &&
+ 		    !mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 		    mt7996_has_hwrro(dev) &&

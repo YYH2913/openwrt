@@ -1,0 +1,55 @@
+From 2640e666bd36c9895d3acfb9f7c259ba7f7f0088 Mon Sep 17 00:00:00 2001
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 25 Nov 2026 18:36:15 +0100
+Subject: [PATCH] wifi: mt76: mt7996: set the duplicate WTBL range again after a reset
+
+The firmware holds the duplicate WTBL range in RAM. A firmware load
+starts the range with a count of 0, which turns the feature off.
+mt7996_init_work() sets the range once at probe. mt7996_mac_restart()
+loads the firmware again without it, so a full reset leaves the feature
+off until the next probe.
+
+Set the range again in each round of the full reset. Send it after the
+beamforming init as at probe, before the replay of the stations. Like
+the probe, go on if the firmware refuses it.
+
+Fixes: 7f3ec778593f ("wifi: mt76: mt7996: add duplicated WTBL command")
+Link: https://patch.msgid.link/20261125173616.3776951-17-nbd@nbd.name
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -876,9 +876,7 @@ static void mt7996_init_work(struct work
+ 	mt7996_mcu_set_eeprom(dev);
+ 	mt7996_mac_init(dev);
+ 	mt7996_txbf_init(dev);
+-
+-	if (!is_mt7990(&dev->mt76))
+-		mt7996_mcu_set_dup_wtbl(dev);
++	mt7996_mcu_set_dup_wtbl(dev);
+ }
+ 
+ void mt7996_wfsys_reset(struct mt7996_dev *dev)
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2434,6 +2434,8 @@ enable_napi:
+ 	if (ret)
+ 		goto out;
+ 
++	mt7996_mcu_set_dup_wtbl(dev);
++
+ 	if (!npu_rro_reset) {
+ 		ret = __mt7996_npu_hw_init(dev, false);
+ 		if (ret)
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -6600,6 +6600,9 @@ int mt7996_mcu_set_dup_wtbl(struct mt799
+ 		.num = cpu_to_le16(DUP_WTBL_NUM),
+ 	};
+ 
++	if (is_mt7990(&dev->mt76))
++		return 0;
++
+ 	return mt76_mcu_send_msg(&dev->mt76, MCU_WM_UNI_CMD(CHIP_CONFIG), &req,
+ 				 sizeof(req), true);
+ }

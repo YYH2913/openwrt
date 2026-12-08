@@ -1,0 +1,48 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: encode disabled RTS threshold properly on MT7996
+
+On MT7996, mt7996_mcu_set_rts_thresh() passed cfg80211's U32_MAX ("RTS
+disabled") sentinel verbatim alongside pkt_thresh = 2, leaving the
+hardware packet-count RTS trigger active.
+
+On MT7996, encode U32_MAX as len_thresh = 0xffffff and pkt_thresh = 0xff
+(matching BNx_WF_AGG_TOP_PCR1 = 0x3f7fffff from stock
+UniCmdUpdateRTSThreshold), and cap finite values at 0xffffff with
+pkt_thresh = 2 while leaving MT7992/MT7990 encoding unchanged.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -5979,6 +5979,8 @@ int mt7996_mcu_set_bssid_mapping_addr(st
+ 
+ int mt7996_mcu_set_rts_thresh(struct mt7996_phy *phy, u32 val)
+ {
++	u32 len_thresh = val;
++	u32 pkt_thresh = 0x2;
+ 	struct {
+ 		u8 band_idx;
+ 		u8 _rsv[3];
+@@ -5991,10 +5993,20 @@ int mt7996_mcu_set_rts_thresh(struct mt7
+ 		.band_idx = phy->mt76->band_idx,
+ 		.tag = cpu_to_le16(UNI_BAND_CONFIG_RTS_THRESHOLD),
+ 		.len = cpu_to_le16(sizeof(req) - 4),
+-		.len_thresh = cpu_to_le32(val),
+-		.pkt_thresh = cpu_to_le32(0x2),
+ 	};
+ 
++	if (is_mt7996(&phy->dev->mt76)) {
++		if (val == U32_MAX) {
++			len_thresh = 0xffffff;
++			pkt_thresh = 0xff;
++		} else {
++			len_thresh = min_t(u32, val, 0xffffff);
++		}
++	}
++
++	req.len_thresh = cpu_to_le32(len_thresh);
++	req.pkt_thresh = cpu_to_le32(pkt_thresh);
++
+ 	return mt76_mcu_send_msg(&phy->dev->mt76, MCU_WM_UNI_CMD(BAND_CONFIG),
+ 				 &req, sizeof(req), true);
+ }
