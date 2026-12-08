@@ -11,7 +11,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-6.2-astra
 --- a/net/mac80211/cfg.c
 +++ b/net/mac80211/cfg.c
-@@ -2998,9 +2998,12 @@ static int ieee80211_change_station(stru
+@@ -3039,9 +3039,12 @@ static int ieee80211_change_station(stru
  		if (test_sta_flag(sta, WLAN_STA_AUTHORIZED))
  			ieee80211_vif_dec_num_mcast(sta->sdata);
  
@@ -21,13 +21,13 @@ Assisted-by: Codex:GPT-6.2-astra
  		ieee80211_check_fast_xmit(sta);
 +		/* Drain RX using the old fast_rx->dev before revoking its paths. */
 +		synchronize_net();
-+		drv_flow_offload_flush(local, vlansdata, sta, NULL, 0);
++		drv_flow_offload_flush(local, vlansdata, sta, NULL);
  
  		if (test_sta_flag(sta, WLAN_STA_AUTHORIZED)) {
  			ieee80211_vif_inc_num_mcast(sta->sdata);
 --- a/net/mac80211/iface.c
 +++ b/net/mac80211/iface.c
-@@ -1069,6 +1069,10 @@ static int ieee80211_netdev_fill_forward
+@@ -1070,6 +1070,10 @@ static int ieee80211_netdev_fill_forward
  
  	if (!sta)
  		goto out;
