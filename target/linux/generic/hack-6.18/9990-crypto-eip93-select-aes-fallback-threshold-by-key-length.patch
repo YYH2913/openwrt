@@ -7,27 +7,22 @@ fallback thresholds for AES-128 and generic requests, but the current
 condition checks the constant AES_KEYSIZE_128 directly. Since that
 constant is non-zero, the AES-128 threshold is always selected.
 
-Remember the selected skcipher key length and use it to choose the
-fallback threshold.
+Remember the selected skcipher key length after key validation succeeds
+and use it to choose the fallback threshold.
 
 Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
----
- drivers/crypto/inside-secure/eip93/eip93-cipher.c | 4 +++-
- drivers/crypto/inside-secure/eip93/eip93-cipher.h | 1 +
- 2 files changed, 4 insertions(+), 1 deletion(-)
-
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
 +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
-@@ -133,6 +133,8 @@ static int eip93_skcipher_setkey(struct
- 			return ret;
- 	}
+@@ -157,6 +157,7 @@ static int eip93_skcipher_setkey(struct
+ 	eip93_set_sa_record(sa_record, keylen, flags);
  
+ 	memcpy(sa_record->sa_key, key, keylen);
 +	ctx->keylen = keylen;
-+
- 	if (flags & EIP93_ALG_AES) {
- 		struct crypto_aes_ctx aes;
- 		bool fallback = eip93_skcipher_is_fallback(tfm, flags);
-@@ -182,7 +184,7 @@ static int eip93_skcipher_crypt(struct
+ 	ctx->sa_nonce = nonce;
+ 	sa_record->sa_nonce = nonce;
+ 
+@@ -185,7 +186,7 @@ static int eip93_skcipher_crypt(struct s
  			return -EINVAL;
  
  	if (fallback &&
