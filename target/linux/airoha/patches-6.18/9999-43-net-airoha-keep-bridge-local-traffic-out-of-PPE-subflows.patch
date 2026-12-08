@@ -1328,7 +1328,7 @@ Assisted-by: Codex:GPT-6.2-astra
  
 --- a/include/linux/if_bridge.h
 +++ b/include/linux/if_bridge.h
-@@ -186,6 +186,29 @@ br_switchdev_fdb_find_port(const struct
+@@ -216,6 +216,29 @@ br_switchdev_fdb_find_port(const struct
  }
  #endif
  
@@ -1662,7 +1662,7 @@ Assisted-by: Codex:GPT-6.2-astra
  }
  
  static int nft_dev_path_info(const struct net_device_path_stack *stack,
-@@ -356,7 +416,8 @@ static int nft_dev_forward_path(const st
+@@ -357,7 +417,8 @@ static int nft_dev_forward_path(const st
  				struct nf_flow_route *route,
  				const struct nf_conn *ct,
  				enum ip_conntrack_dir dir,
@@ -1672,7 +1672,7 @@ Assisted-by: Codex:GPT-6.2-astra
  {
  	const struct dst_entry *dst = route->tuple[dir].dst;
  	struct net_device_path_stack stack;
-@@ -374,8 +435,7 @@ static int nft_dev_forward_path(const st
+@@ -375,8 +436,7 @@ static int nft_dev_forward_path(const st
  	memset(ha, 0, sizeof(ha));
  	nft_flow_keys_init(ct, dir, &flow);
  	ctx.flow = &flow;
@@ -1682,7 +1682,7 @@ Assisted-by: Codex:GPT-6.2-astra
  		eth = eth_hdr(pkt->skb);
  		skb_dir = CTINFO2DIR(skb_get_nfct(pkt->skb) & NFCT_INFOMASK);
  		if (skb_dir != dir) {
-@@ -385,14 +445,36 @@ static int nft_dev_forward_path(const st
+@@ -386,14 +446,36 @@ static int nft_dev_forward_path(const st
  			memcpy(ha, eth->h_dest, ETH_ALEN);
  			memcpy(info.h_source, eth->h_source, ETH_ALEN);
  		}
@@ -1721,7 +1721,7 @@ Assisted-by: Codex:GPT-6.2-astra
  	if (!info.indev || !nft_flowtable_find_dev(info.indev, ft))
  		return -ENOENT;
  
-@@ -520,12 +602,12 @@ static int nft_flow_route_routing(const
+@@ -521,12 +603,12 @@ static int nft_flow_route_routing(const
  
  	if ((route->tuple[dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH ||
  	     route->tuple[dir].xmit_type == FLOW_OFFLOAD_XMIT_XFRM) &&
@@ -1736,7 +1736,7 @@ Assisted-by: Codex:GPT-6.2-astra
  		goto err_dst_release;
  
  	return 0;
-@@ -575,7 +657,8 @@ static int nft_flow_route_bridging(const
+@@ -576,7 +658,8 @@ static int nft_flow_route_bridging(const
  				   const struct nf_conn *ct,
  				   struct nf_flow_route *route,
  				   enum ip_conntrack_dir dir,
@@ -1746,7 +1746,7 @@ Assisted-by: Codex:GPT-6.2-astra
  {
  	int ret;
  
-@@ -589,8 +672,8 @@ static int nft_flow_route_bridging(const
+@@ -590,8 +673,8 @@ static int nft_flow_route_bridging(const
  
  	if (route->tuple[dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH &&
  	    route->tuple[!dir].xmit_type == FLOW_OFFLOAD_XMIT_NEIGH) {
@@ -1757,7 +1757,7 @@ Assisted-by: Codex:GPT-6.2-astra
  			ret = -ENOENT;
  			goto err_route_dir2;
  		}
-@@ -609,8 +692,13 @@ int nft_flow_route(const struct nft_pkti
+@@ -610,8 +693,13 @@ int nft_flow_route(const struct nft_pkti
  		   struct nf_flow_route *route, enum ip_conntrack_dir dir,
  		   struct nft_flowtable *ft)
  {
@@ -2028,7 +2028,7 @@ Assisted-by: Codex:GPT-6.2-astra
  #include <linux/netpoll.h>
  #include <linux/u64_stats_sync.h>
  #include <net/route.h>
-@@ -591,6 +592,9 @@ struct br_input_skb_cb {
+@@ -593,6 +594,9 @@ struct br_input_skb_cb {
  	struct net_device *brdev;
  
  	u16 frag_max_size;
@@ -2038,7 +2038,7 @@ Assisted-by: Codex:GPT-6.2-astra
  #ifdef CONFIG_BRIDGE_IGMP_SNOOPING
  	u8 igmp;
  	u8 mrouters_only:1;
-@@ -1991,6 +1995,7 @@ static inline void br_mst_uninit(struct
+@@ -1994,6 +1998,7 @@ static inline void br_mst_uninit(struct
  #endif
  
  struct nf_br_ops {
@@ -2049,7 +2049,7 @@ Assisted-by: Codex:GPT-6.2-astra
 --- a/net/bridge/br_stp.c
 +++ b/net/bridge/br_stp.c
 @@ -42,7 +42,9 @@ void br_set_state(struct net_bridge_port
- 	if (p->flags & BR_MRP_AWARE)
+ 	if (test_bit(BR_MRP_AWARE_BIT, &p->flags))
  		return;
  
 -	p->state = state;
@@ -2061,17 +2061,17 @@ Assisted-by: Codex:GPT-6.2-astra
  		if (err)
 --- a/net/bridge/br_switchdev.c
 +++ b/net/bridge/br_switchdev.c
-@@ -315,6 +315,7 @@ static int nbp_switchdev_add(struct net_
+@@ -330,6 +330,7 @@ static int nbp_switchdev_add(struct net_
  	err = nbp_switchdev_hwdom_set(p);
  	if (err)
  		return err;
 +	netevent_bridge_path_change(p->dev, NULL);
  
  	if (tx_fwd_offload) {
- 		p->flags |= BR_TX_FWD_OFFLOAD;
+ 		set_bit(BR_TX_FWD_OFFLOAD_BIT, &p->flags);
 --- a/net/bridge/br_vlan.c
 +++ b/net/bridge/br_vlan.c
-@@ -901,10 +901,12 @@ int br_vlan_filter_toggle(struct net_bri
+@@ -902,10 +902,12 @@ int br_vlan_filter_toggle(struct net_bri
  		return 0;
  
  	br_opt_toggle(br, BROPT_VLAN_ENABLED, !!val);
@@ -2187,8 +2187,8 @@ Assisted-by: Codex:GPT-6.2-astra
  #include <net/netfilter/nf_queue.h>
  #include <net/sock.h>
  
-@@ -390,6 +392,25 @@ static void nf_static_key_dec(const stru
- #endif
+@@ -399,6 +401,25 @@ static void bump_hook_base_seq(struct ne
+ 	smp_store_release(&net->nf.hook_base_seq, base_seq);
  }
  
 +static bool nf_bridge_path_hook(int pf, unsigned int hook)
@@ -2213,7 +2213,7 @@ Assisted-by: Codex:GPT-6.2-astra
  static int __nf_register_net_hook(struct net *net, int pf,
  				  const struct nf_hook_ops *reg)
  {
-@@ -432,8 +453,15 @@ static int __nf_register_net_hook(struct
+@@ -441,9 +462,16 @@ static int __nf_register_net_hook(struct
  	new_hooks = nf_hook_entries_grow(p, reg);
  
  	if (!IS_ERR(new_hooks)) {
@@ -2224,6 +2224,7 @@ Assisted-by: Codex:GPT-6.2-astra
 +			netevent_bridge_policy_begin(pf == NFPROTO_NETDEV || pf == NFPROTO_INET ?
 +						    reg->dev : NULL);
  		rcu_assign_pointer(*pp, new_hooks);
+ 		bump_hook_base_seq(net);
 +		if (policy)
 +			netevent_bridge_policy_end();
  	}
@@ -2231,7 +2232,7 @@ Assisted-by: Codex:GPT-6.2-astra
  	mutex_unlock(&nf_hook_mutex);
 --- a/drivers/net/ethernet/airoha/airoha_npu.c
 +++ b/drivers/net/ethernet/airoha/airoha_npu.c
-@@ -629,6 +629,24 @@ int airoha_npu_wait_recovery(struct airo
+@@ -630,6 +630,24 @@ int airoha_npu_wait_recovery(struct airo
  }
  EXPORT_SYMBOL_GPL(airoha_npu_wait_recovery);
  
@@ -2256,7 +2257,7 @@ Assisted-by: Codex:GPT-6.2-astra
  static void airoha_npu_wdt_work(struct work_struct *work)
  {
  	struct airoha_npu_core *core;
-@@ -748,35 +766,24 @@ static int airoha_npu_foe_commit_entry(s
+@@ -749,35 +767,24 @@ static int airoha_npu_foe_commit_entry(s
  				       dma_addr_t foe_addr,
  				       u32 entry_size, u32 hash, bool ppe2)
  {
