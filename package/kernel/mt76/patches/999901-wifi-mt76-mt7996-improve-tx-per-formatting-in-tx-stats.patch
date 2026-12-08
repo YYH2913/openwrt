@@ -1,0 +1,43 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: round Tx PER and print N/A at zero attempts in tx_stats
+
+In mt7996 debugfs tx_stats, computing PER as
+100 - floor(success * 100 / attempts) rounded every non-zero failure
+rate up by up to 1%, and printed "100%" when cumulative TX attempts
+were 0.
+
+Compute PER directly from failed MPDUs using DIV64_U64_ROUND_CLOSEST()
+and print "Tx PER: N/A" when cumulative attempts is 0.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -639,7 +639,7 @@ static void
+ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
+ {
+ 	struct mt76_mib_stats *mib = &phy->mib;
+-	u64 attempts, success, per;
++	u64 attempts, success;
+ 	int i;
+ 
+ 	mt7996_mac_update_stats(phy);
+@@ -647,10 +647,16 @@ mt7996_tx_stats_show_phy(struct seq_file
+ 
+ 	attempts = mib->tx_mpdu_attempts_cnt;
+ 	success = mib->tx_mpdu_success_cnt;
+-	per = attempts ? 100 - div64_u64(min(success, attempts) * 100, attempts) : 100;
+ 	seq_printf(file, "Tx attempts: %8llu (MPDUs)\n", attempts);
+ 	seq_printf(file, "Tx success: %8llu (MPDUs)\n", success);
+-	seq_printf(file, "Tx PER: %llu%%\n", per);
++	if (attempts) {
++		u64 failed = attempts > success ? attempts - success : 0;
++
++		seq_printf(file, "Tx PER: %llu%%\n",
++			   DIV64_U64_ROUND_CLOSEST(failed * 100, attempts));
++	} else {
++		seq_puts(file, "Tx PER: N/A\n");
++	}
+ 
+ 	mt7996_txbf_stat_read_phy(phy, file);
+ 

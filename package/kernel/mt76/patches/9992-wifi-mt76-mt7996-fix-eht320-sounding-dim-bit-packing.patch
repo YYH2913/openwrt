@@ -1,0 +1,63 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: fix EHT 320 MHz sounding dimension bit packing
+
+In EHT PHY capabilities (IEEE 802.11be), CAP2_SOUNDING_DIM_320MHZ_MASK
+covers bits 1:0 (0xc0) and CAP3_SOUNDING_DIM_320MHZ_MASK carries bit 2
+(0x01). mt7996_init_eht_caps() never encoded bit 2 into phy_cap_info[3]
+(and overwrote phy_cap_info[3] after the 6 GHz block), while
+mt7996_mcu_sta_bfer_eht() shifted the CAP3 bit by 1 instead of 2 when
+reconstructing the 3-bit 320 MHz sounding dimension.
+
+Initialize phy_cap_info[3] before the 6 GHz block, encode bits 1:0 into
+phy_cap_info[2] and bit 2 into phy_cap_info[3], and shift the decoded
+CAP3 bit by 2 in mt7996_mcu_sta_bfer_eht().
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1836,6 +1836,12 @@ mt7996_init_eht_caps(struct mt7996_phy *
+ 				       IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_160MHZ_MASK);
+ 	}
+ 
++	eht_cap_elem->phy_cap_info[3] =
++		IEEE80211_EHT_PHY_CAP3_NG_16_SU_FEEDBACK |
++		IEEE80211_EHT_PHY_CAP3_NG_16_MU_FEEDBACK |
++		IEEE80211_EHT_PHY_CAP3_CODEBOOK_4_2_SU_FDBK |
++		IEEE80211_EHT_PHY_CAP3_CODEBOOK_7_5_MU_FDBK;
++
+ 	if (band == NL80211_BAND_6GHZ) {
+ 		eht_cap_elem->phy_cap_info[0] |=
+ 			IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ;
+@@ -1845,16 +1851,13 @@ mt7996_init_eht_caps(struct mt7996_phy *
+ 				       IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_320MHZ_MASK);
+ 
+ 		eht_cap_elem->phy_cap_info[2] |=
+-			u8_encode_bits(sts - 1,
++			u8_encode_bits(u8_get_bits(sts - 1, GENMASK(1, 0)),
+ 				       IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_320MHZ_MASK);
++		eht_cap_elem->phy_cap_info[3] |=
++			u8_encode_bits(u8_get_bits(sts - 1, BIT(2)),
++				       IEEE80211_EHT_PHY_CAP3_SOUNDING_DIM_320MHZ_MASK);
+ 	}
+ 
+-	eht_cap_elem->phy_cap_info[3] =
+-		IEEE80211_EHT_PHY_CAP3_NG_16_SU_FEEDBACK |
+-		IEEE80211_EHT_PHY_CAP3_NG_16_MU_FEEDBACK |
+-		IEEE80211_EHT_PHY_CAP3_CODEBOOK_4_2_SU_FDBK |
+-		IEEE80211_EHT_PHY_CAP3_CODEBOOK_7_5_MU_FDBK;
+-
+ 	eht_cap_elem->phy_cap_info[4] =
+ 		IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI |
+ 		u8_encode_bits(min_t(int, sts - 1, 2),
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -2434,7 +2434,7 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211
+ 
+ 		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_320MHZ_MASK, ve->phy_cap_info[2]) +
+ 			  (EHT_PHY(CAP3_SOUNDING_DIM_320MHZ_MASK,
+-				   ve->phy_cap_info[3]) << 1);
++				   ve->phy_cap_info[3]) << 2);
+ 		sts = EHT_PHY(CAP1_BEAMFORMEE_SS_320MHZ_MASK, pe->phy_cap_info[1]);
+ 		nss_mcs = u8_get_bits(eht_nss->bw._320.rx_tx_mcs9_max_nss,
+ 				      IEEE80211_EHT_MCS_NSS_RX);

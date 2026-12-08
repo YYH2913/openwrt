@@ -1,0 +1,63 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: clamp >80 MHz EHT beamforming ncol to nrow
+
+In mt7996_mcu_sta_bfer_eht(), bf->ncol for <=80 MHz is clamped to
+bf->nrow, but bf->ncol_gt_bw80 for 160 MHz and 320 MHz was populated
+directly from the peer's RX NSS without clamping to the corresponding
+nrow value.
+
+In STA_REC_BF, firmware encodes 160 MHz in the lower nibble (bits 3:0)
+and 320 MHz in the upper nibble (bits 7:4) of nrow_gt_bw80 and
+ncol_gt_bw80. Clamp each >80 MHz ncol field to its corresponding nrow
+value so the reported column count never exceeds the negotiated rows
+or overflows its nibble.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -2420,17 +2420,21 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211
+ 		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
+ 
+ 		bf->nrow_gt_bw80 = min_t(u8, snd_dim, sts);
+-		bf->ncol_gt_bw80 = nss_mcs;
++		bf->ncol_gt_bw80 = min_t(u8, nss_mcs, bf->nrow_gt_bw80);
+ 		break;
+-	case IEEE80211_STA_RX_BW_320:
+-		bf->nrow_gt_bw80 =
+-			min_t(u8, EHT_PHY(CAP2_SOUNDING_DIM_160MHZ_MASK,
+-					  ve->phy_cap_info[2]),
+-			      EHT_PHY(CAP1_BEAMFORMEE_SS_160MHZ_MASK,
+-				      pe->phy_cap_info[1]));
++	case IEEE80211_STA_RX_BW_320: {
++		u8 nrow;
++
++		/* Firmware packs 160 MHz in bits 3:0 and 320 MHz in bits 7:4 */
++		nrow = min_t(u8, EHT_PHY(CAP2_SOUNDING_DIM_160MHZ_MASK,
++					 ve->phy_cap_info[2]),
++			     EHT_PHY(CAP1_BEAMFORMEE_SS_160MHZ_MASK,
++				     pe->phy_cap_info[1]));
+ 		nss_mcs = u8_get_bits(eht_nss->bw._160.rx_tx_mcs9_max_nss,
+ 				      IEEE80211_EHT_MCS_NSS_RX);
+-		bf->ncol_gt_bw80 = nss_mcs ? nss_mcs - 1 : 0;
++		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
++		bf->nrow_gt_bw80 = nrow;
++		bf->ncol_gt_bw80 = min_t(u8, nss_mcs, nrow);
+ 
+ 		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_320MHZ_MASK, ve->phy_cap_info[2]) +
+ 			  (EHT_PHY(CAP3_SOUNDING_DIM_320MHZ_MASK,
+@@ -2439,10 +2443,12 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211
+ 		nss_mcs = u8_get_bits(eht_nss->bw._320.rx_tx_mcs9_max_nss,
+ 				      IEEE80211_EHT_MCS_NSS_RX);
+ 		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
++		nrow = min_t(u8, snd_dim, sts);
+ 
+-		bf->nrow_gt_bw80 |= min_t(u8, snd_dim, sts) << 4;
+-		bf->ncol_gt_bw80 |= nss_mcs << 4;
++		bf->nrow_gt_bw80 |= nrow << 4;
++		bf->ncol_gt_bw80 |= min_t(u8, nss_mcs, nrow) << 4;
+ 		break;
++	}
+ 	default:
+ 		break;
+ 	}

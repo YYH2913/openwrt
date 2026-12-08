@@ -1,0 +1,81 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: snapshot token_info debugfs fields under lock
+
+mt7996_token_info_read() formatted seq_file output while holding
+token_lock and rx_token_lock, then read token_start and token_size
+again without holding token_lock when printing NPU token ranges. At the
+same time, mt7996_npu_offload_init() updated mdev->token_start without
+token_lock, and subtracting 1 from a zero token_start or token_size
+would wrap to UINT_MAX.
+
+Snapshot the TX token fields under token_lock and rx_token_size under
+rx_token_lock, take token_lock when publishing token_start in
+mt7996_npu_offload_init(), format outside the spinlocks, and guard the
+inclusive NPU range prints against zero sizes.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -995,29 +995,39 @@ static int mt7996_token_info_read(struct
+ 	struct mt7996_dev *dev = dev_get_drvdata(s->private);
+ 	struct mt76_dev *mdev = &dev->mt76;
+ 	bool npu_active = mt76_npu_device_active(mdev);
++	u32 token_count, token_size, token_start, wed_token_count;
++	u32 rx_token_size;
+ 	int i;
+ 
+ 	seq_puts(s, "=== Token Pool ===\n");
+ 
+ 	spin_lock_bh(&mdev->token_lock);
+-	seq_printf(s, "  token_count:     %u / %u (SW in-flight / pool size)\n",
+-		   mdev->token_count, mdev->token_size);
+-	seq_printf(s, "  token_start:     %u\n", mdev->token_start);
+-	seq_printf(s, "  wed_token_count: %u\n", mdev->wed_token_count);
++	token_count = mdev->token_count;
++	token_size = mdev->token_size;
++	token_start = mdev->token_start;
++	wed_token_count = mdev->wed_token_count;
+ 	spin_unlock_bh(&mdev->token_lock);
+ 
++	seq_printf(s, "  token_count:     %u / %u (SW in-flight / pool size)\n",
++		   token_count, token_size);
++	seq_printf(s, "  token_start:     %u\n", token_start);
++	seq_printf(s, "  wed_token_count: %u\n", wed_token_count);
++
+ 	spin_lock_bh(&mdev->rx_token_lock);
+-	seq_printf(s, "  rx_token_size:   %u\n", mdev->rx_token_size);
++	rx_token_size = mdev->rx_token_size;
+ 	spin_unlock_bh(&mdev->rx_token_lock);
+ 
++	seq_printf(s, "  rx_token_size:   %u\n", rx_token_size);
++
+ 	if (npu_active) {
+ 		seq_printf(s, "\n=== NPU Offload ===\n");
+ 		seq_printf(s, "  status:          active\n");
+-		seq_printf(s, "  hw_token_range:  0 - %u (NPU firmware)\n",
+-			   mdev->token_start - 1);
+-		seq_printf(s, "  sw_token_range:  %u - %u (host driver)\n",
+-			   mdev->token_start,
+-			   mdev->token_start + mdev->token_size - 1);
++		if (token_start)
++			seq_printf(s, "  hw_token_range:  0 - %u (NPU firmware)\n",
++				   token_start - 1);
++		if (token_size)
++			seq_printf(s, "  sw_token_range:  %u - %u (host driver)\n",
++				   token_start, token_start + token_size - 1);
+ 	}
+ 
+ 	seq_printf(s, "\n=== NPU Queues ===\n");
+--- a/mt7996/npu.c
++++ b/mt7996/npu.c
+@@ -234,7 +234,9 @@ static int mt7996_npu_offload_init(struc
+ 	if (err)
+ 		return err;
+ 
++	spin_lock_bh(&dev->mt76.token_lock);
+ 	dev->mt76.token_start = MT7996_HW_TOKEN_SIZE;
++	spin_unlock_bh(&dev->mt76.token_lock);
+ 
+ 	return 0;
+ }

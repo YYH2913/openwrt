@@ -1,0 +1,81 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: add cached BA status station debugfs entry
+
+Store the owning mt7996_dev pointer in struct mt7996_sta on station
+creation and expose a read-only per-station "ba_status" debugfs file
+that dumps the driver's cached per-TID TX BA (buf_size, amsdu) and RX
+BA (start_ssn, buf_size) state under dev->mt76.mutex.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -1283,10 +1283,48 @@ mt7996_queues_show(struct seq_file *s, v
+ 
+ DEFINE_SHOW_ATTRIBUTE(mt7996_queues);
+ 
++static int
++mt7996_sta_ba_status_show(struct seq_file *s, void *data)
++{
++	struct ieee80211_sta *sta = s->private;
++	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
++	struct mt7996_dev *dev = msta->dev;
++	int tid;
++
++	mutex_lock(&dev->mt76.mutex);
++
++	seq_puts(s, "Cached STA BA state (per-TID):\n");
++	seq_printf(s, "TX BA mask: 0x%04x\n", msta->ba_tx_mask);
++	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
++		if (!(msta->ba_tx_mask & BIT(tid)))
++			continue;
++		seq_printf(s, "  tid %2d: buf_size=%u amsdu=%u\n",
++			   tid, msta->ba_tx[tid].buf_size,
++			   msta->ba_tx[tid].amsdu);
++	}
++
++	seq_printf(s, "RX BA mask: 0x%04x\n", msta->ba_rx_mask);
++	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
++		if (!(msta->ba_rx_mask & BIT(tid)))
++			continue;
++		seq_printf(s, "  tid %2d: start_ssn=%u buf_size=%u\n",
++			   tid, msta->ba_rx[tid].ssn,
++			   msta->ba_rx[tid].buf_size);
++	}
++
++	mutex_unlock(&dev->mt76.mutex);
++
++	return 0;
++}
++
++DEFINE_SHOW_ATTRIBUTE(mt7996_sta_ba_status);
++
+ void mt7996_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			    struct ieee80211_sta *sta, struct dentry *dir)
+ {
+ 	debugfs_create_file("hw-queues", 0400, dir, sta, &mt7996_queues_fops);
++	debugfs_create_file("ba_status", 0400, dir, sta,
++			    &mt7996_sta_ba_status_fops);
+ }
+ 
+ static ssize_t mt7996_link_sta_fixed_rate_set(struct file *file,
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -1659,6 +1659,7 @@ mt7996_mac_sta_add(struct mt7996_dev *de
+ 	msta->ba_tx_mask = 0;
+ 	msta->ba_rx_mask = 0;
+ 	msta->vif = mvif;
++	msta->dev = dev;
+ 	err = mt7996_mac_sta_add_links(dev, vif, sta, links);
+ 
+ 	mutex_unlock(&dev->mt76.mutex);
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -339,6 +339,7 @@ struct mt7996_sta {
+ 	struct mt7996_sta_ba ba_rx[IEEE80211_NUM_TIDS];
+ 
+ 	struct mt7996_vif *vif;
++	struct mt7996_dev *dev;
+ };
+ 
+ struct mt7996_vif_link {

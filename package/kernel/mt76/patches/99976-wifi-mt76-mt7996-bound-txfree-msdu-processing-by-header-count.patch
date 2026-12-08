@@ -1,0 +1,24 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: bound TXFREE MSDU processing by header count
+
+mt7996_mac_tx_free() unpacks up to two 15-bit MSDU IDs per 32-bit word
+but only checks count < total in the outer loop. When a complete final
+word contains an odd remaining count and a non-sentinel upper halfword,
+the inner loop can process and release one extra live TX token beyond
+the header's total count.
+
+Check count < total in the inner loop as well.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -1423,7 +1423,7 @@ next:
+ 			continue;
+ 		}
+ 
+-		for (i = 0; i < 2; i++) {
++		for (i = 0; i < 2 && count < total; i++) {
+ 			msdu = (info >> (15 * i)) & MT_TXFREE_INFO_MSDU_ID;
+ 			if (msdu == MT_TXFREE_INFO_MSDU_ID)
+ 				continue;

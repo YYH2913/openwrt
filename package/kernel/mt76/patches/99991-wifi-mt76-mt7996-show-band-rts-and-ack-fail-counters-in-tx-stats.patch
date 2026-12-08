@@ -1,0 +1,24 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: expose band RTS and ACK failure counters in tx_stats
+
+mt7996_mac_update_stats() already reads the per-band RTS count
+(MT_MIB_BTSCR5), RTS retry count (MT_MIB_BTSCR6), and ACK failure count
+(MT_MIB_BFTFCR) into phy->mib, but debugfs tx_stats did not display
+them.
+
+Print rts_cnt, rts_retries_cnt, and ack_fail_cnt for each band in
+mt7996_tx_stats_show_phy().
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/mt7996/debugfs.c
++++ b/mt7996/debugfs.c
+@@ -657,6 +657,8 @@ mt7996_tx_stats_show_phy(struct seq_file
+ 	} else {
+ 		seq_puts(file, "Tx PER: N/A\n");
+ 	}
++	seq_printf(file, "Tx RTS count: %u retries: %u ack fail: %u\n",
++		   mib->rts_cnt, mib->rts_retries_cnt, mib->ack_fail_cnt);
+ 
+ 	mt7996_txbf_stat_read_phy(phy, file);
+ 
