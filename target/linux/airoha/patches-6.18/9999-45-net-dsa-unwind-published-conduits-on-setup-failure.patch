@@ -22,17 +22,21 @@ Assisted-by: Codex:GPT-6.2-astra
  }
 --- a/net/dsa/conduit.c
 +++ b/net/dsa/conduit.c
-@@ -423,6 +423,9 @@ int dsa_conduit_setup(struct net_device
+@@ -421,8 +421,12 @@ int dsa_conduit_setup(struct net_device
+ 	const struct dsa_device_ops *tag_ops = cpu_dp->tag_ops;
+ 	struct dsa_switch *ds = cpu_dp->ds;
  	struct device_link *consumer_link;
- 	int mtu, ret;
+-	int mtu, ret;
++	int mtu, orig_mtu, ret;
  
 +	if (READ_ONCE(dev->dsa_ptr))
 +		return -EBUSY;
 +
++	orig_mtu = dev->mtu;
  	mtu = ETH_DATA_LEN + dsa_tag_protocol_overhead(tag_ops);
  
  	/* The DSA conduit must use SET_NETDEV_DEV for this to work. */
-@@ -448,9 +451,7 @@ int dsa_conduit_setup(struct net_device
+@@ -448,9 +452,7 @@ int dsa_conduit_setup(struct net_device
  	 * field, make sure that all packets from this point on get
  	 * sent to the tag format's receive function.
  	 */
@@ -43,16 +47,22 @@ Assisted-by: Codex:GPT-6.2-astra
  
  	dsa_conduit_set_promiscuity(dev, 1);
  
-@@ -468,6 +469,8 @@ out_err_ethtool_teardown:
+@@ -468,6 +470,14 @@ out_err_ethtool_teardown:
  	dsa_conduit_ethtool_teardown(dev);
  out_err_reset_promisc:
  	dsa_conduit_set_promiscuity(dev, -1);
-+	dsa_conduit_reset_mtu(dev);
++	if (dev->mtu != orig_mtu) {
++		int mtu_err = dev_set_mtu(dev, orig_mtu);
++
++		if (mtu_err)
++			netdev_warn(dev, "failed to restore MTU %d (%d)\n",
++				    orig_mtu, mtu_err);
++	}
 +	WRITE_ONCE(dev->dsa_ptr, NULL);
  	return ret;
  }
  
-@@ -478,7 +481,7 @@ void dsa_conduit_teardown(struct net_dev
+@@ -478,7 +488,7 @@ void dsa_conduit_teardown(struct net_dev
  	dsa_conduit_reset_mtu(dev);
  	dsa_conduit_set_promiscuity(dev, -1);
  
@@ -124,3 +134,23 @@ Assisted-by: Codex:GPT-6.2-astra
  }
  
  static int dsa_tree_setup_lags(struct dsa_switch_tree *dst)
+--- a/net/dsa/tag.h
++++ b/net/dsa/tag.h
+@@ -32,10 +32,15 @@ static inline int dsa_tag_protocol_overh
+ static inline struct net_device *dsa_conduit_find_user(struct net_device *dev,
+ 						       int device, int port)
+ {
+-	struct dsa_port *cpu_dp = dev->dsa_ptr;
+-	struct dsa_switch_tree *dst = cpu_dp->dst;
++	struct dsa_port *cpu_dp = READ_ONCE(dev->dsa_ptr);
++	struct dsa_switch_tree *dst;
+ 	struct dsa_port *dp;
+ 
++	if (unlikely(!cpu_dp))
++		return NULL;
++
++	dst = cpu_dp->dst;
++
+ 	list_for_each_entry(dp, &dst->ports, list)
+ 		if (dp->ds->index == device && dp->index == port &&
+ 		    dp->type == DSA_PORT_TYPE_USER)

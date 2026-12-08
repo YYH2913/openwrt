@@ -18,11 +18,57 @@ Assisted-by: Codex:GPT-5.6-sol
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 --- a/drivers/pci/controller/pcie-mediatek-gen3.c
 +++ b/drivers/pci/controller/pcie-mediatek-gen3.c
-@@ -411,42 +411,54 @@ static void mtk_pcie_enable_msi(struct m
+@@ -411,42 +411,89 @@ static void mtk_pcie_enable_msi(struct m
  	writel_relaxed(val, pcie->base + PCIE_INT_ENABLE_REG);
  }
  
 -static int mtk_pcie_startup_port(struct mtk_gen3_pcie *pcie)
++static int mtk_pcie_get_controller_max_link_speed(struct mtk_gen3_pcie *pcie)
+ {
+-	struct resource_entry *entry;
+-	struct pci_host_bridge *host = pci_host_bridge_from_priv(pcie);
+-	unsigned int table_index = 0;
+-	int err;
+ 	u32 val;
++	int ret;
+ 
+-	/* Set as RC mode and set controller PCIe Gen speed restriction, if any */
+-	val = readl_relaxed(pcie->base + PCIE_SETTING_REG);
+-	val |= PCIE_RC_MODE;
+-	if (pcie->max_link_speed) {
+-		val &= ~PCIE_SETTING_GEN_SUPPORT;
++	val = readl_relaxed(pcie->base + PCIE_BASE_CFG_REG);
++	val = FIELD_GET(PCIE_BASE_CFG_SPEED, val);
++	ret = fls(val);
++
++	return ret > 0 ? ret : -EINVAL;
++}
++
++static void mtk_pcie_clamp_max_link_speed(struct mtk_gen3_pcie *pcie)
++{
++	int max_speed;
++
++	if (!pcie->max_link_speed)
++		return;
+ 
+-		/* Can enable link speed support only from Gen2 onwards */
+-		if (pcie->max_link_speed >= 2)
+-			val |= FIELD_PREP(PCIE_SETTING_GEN_SUPPORT,
+-					  GENMASK(pcie->max_link_speed - 2, 0));
++	max_speed = mtk_pcie_get_controller_max_link_speed(pcie);
++	if (max_speed <= 0) {
++		dev_warn(pcie->dev,
++			 "unable to determine controller max link speed; ignoring Gen%u override\n",
++			 pcie->max_link_speed);
++		pcie->max_link_speed = 0;
++	} else if (max_speed < pcie->max_link_speed) {
++		dev_warn(pcie->dev,
++			 "limiting requested Gen%u link to controller Gen%d\n",
++			 pcie->max_link_speed, max_speed);
++		pcie->max_link_speed = max_speed;
+ 	}
++}
++
 +static void mtk_pcie_configure_link_speed(struct mtk_gen3_pcie *pcie,
 +					  void __iomem *base)
 +{
@@ -46,24 +92,13 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +}
 +
 +static void mtk_pcie_configure_root_link(struct mtk_gen3_pcie *pcie)
- {
--	struct resource_entry *entry;
--	struct pci_host_bridge *host = pci_host_bridge_from_priv(pcie);
--	unsigned int table_index = 0;
--	int err;
- 	u32 val;
- 
--	/* Set as RC mode and set controller PCIe Gen speed restriction, if any */
- 	val = readl_relaxed(pcie->base + PCIE_SETTING_REG);
- 	val |= PCIE_RC_MODE;
--	if (pcie->max_link_speed) {
--		val &= ~PCIE_SETTING_GEN_SUPPORT;
--
--		/* Can enable link speed support only from Gen2 onwards */
--		if (pcie->max_link_speed >= 2)
--			val |= FIELD_PREP(PCIE_SETTING_GEN_SUPPORT,
--					  GENMASK(pcie->max_link_speed - 2, 0));
--	}
++{
++	u32 val;
++
++	mtk_pcie_clamp_max_link_speed(pcie);
++
++	val = readl_relaxed(pcie->base + PCIE_SETTING_REG);
++	val |= PCIE_RC_MODE;
  	if (pcie->num_lanes) {
  		val &= ~PCIE_SETTING_LINK_WIDTH;
 -
@@ -96,7 +131,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* If parameter is present, adjust SYS_CLK_RDY_TIME to avoid glitching */
  	if (pcie->soc->sys_clk_rdy_time_us) {
-@@ -1071,6 +1083,7 @@ static int mtk_pcie_en7581_power_up(stru
+@@ -1071,6 +1118,7 @@ static int mtk_pcie_en7581_power_up(stru
  	 * Wait is still needed for refclk to stabilize
  	 */
  	msleep(PCIE_T_PVPERL_MS);
@@ -104,7 +139,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* Configure all the lines to the same EQ config */
  	for (i = 0; i < num_lanes; i++) {
-@@ -1079,6 +1092,8 @@ static int mtk_pcie_en7581_power_up(stru
+@@ -1079,6 +1127,8 @@ static int mtk_pcie_en7581_power_up(stru
  		if (i == 1)
  			base = pcie->sec_base;
  
@@ -113,7 +148,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		val = FIELD_PREP(PCIE_VAL_LN0_DOWNSTREAM, 0x47) |
  			FIELD_PREP(PCIE_VAL_LN1_DOWNSTREAM, 0x47) |
  			FIELD_PREP(PCIE_VAL_LN0_UPSTREAM, 0x41) |
-@@ -1092,6 +1107,9 @@ static int mtk_pcie_en7581_power_up(stru
+@@ -1092,6 +1142,9 @@ static int mtk_pcie_en7581_power_up(stru
  		writel_relaxed(val, base + PCIE_PIPE4_PIE8_REG);
  	}
  
@@ -123,12 +158,26 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	/* Deassert PERSTOUT for all relevant lines */
  	err = reset_control_bulk_deassert(MAX_NUM_PERSTOUT_RESETS,
  					  pcie->perstout_resets);
-@@ -1209,7 +1227,11 @@ static int mtk_pcie_get_controller_max_l
+@@ -1195,21 +1248,13 @@ static void mtk_pcie_power_down(struct m
+ 				  pcie->phy_resets);
+ }
  
+-static int mtk_pcie_get_controller_max_link_speed(struct mtk_gen3_pcie *pcie)
+-{
+-	u32 val;
+-	int ret;
+-
+-	val = readl_relaxed(pcie->base + PCIE_BASE_CFG_REG);
+-	val = FIELD_GET(PCIE_BASE_CFG_SPEED, val);
+-	ret = fls(val);
+-
+-	return ret > 0 ? ret : -EINVAL;
+-}
+-
  static int mtk_pcie_setup(struct mtk_gen3_pcie *pcie)
  {
 -	int err, max_speed;
-+	int err, max_speed, requested_speed;
++	int err, requested_speed;
 +
 +	requested_speed = of_pci_get_max_link_speed(pcie->dev->of_node);
 +	if (requested_speed > 0)
@@ -136,27 +185,24 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	err = mtk_pcie_parse_port(pcie);
  	if (err)
-@@ -1227,17 +1249,15 @@ static int mtk_pcie_setup(struct mtk_gen
+@@ -1227,19 +1272,7 @@ static int mtk_pcie_setup(struct mtk_gen
  	if (err)
  		return err;
  
 -	err = of_pci_get_max_link_speed(pcie->dev->of_node);
 -	if (err) {
-+	if (requested_speed > 0) {
- 		/* Get the maximum speed supported by the controller */
- 		max_speed = mtk_pcie_get_controller_max_link_speed(pcie);
- 
+-		/* Get the maximum speed supported by the controller */
+-		max_speed = mtk_pcie_get_controller_max_link_speed(pcie);
+-
 -		/* Set max_link_speed only if the controller supports it */
 -		if (max_speed >= 0 && max_speed <= err) {
 -			pcie->max_link_speed = err;
 -			dev_info(pcie->dev,
 -				 "maximum controller link speed Gen%d, overriding to Gen%u",
 -				 max_speed, pcie->max_link_speed);
-+		if (max_speed > 0 && max_speed < requested_speed) {
-+			pcie->max_link_speed = max_speed;
-+			dev_warn(pcie->dev,
-+				 "limiting requested Gen%d link to controller Gen%d\n",
-+				 requested_speed, max_speed);
- 		}
- 	}
+-		}
+-	}
++	mtk_pcie_clamp_max_link_speed(pcie);
  
+ 	/* Try link up */
+ 	err = mtk_pcie_startup_port(pcie);
