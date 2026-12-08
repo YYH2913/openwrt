@@ -26,11 +26,9 @@ Assisted-by: Codex:GPT-5.6-sol
  npu.c  | 108 ++++++++++++++++++++++++++++-----------------------------
  2 files changed, 55 insertions(+), 54 deletions(-)
 
-diff --git a/mt76.h b/mt76.h
-index fcfe494..89980b8 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -265,6 +265,7 @@ struct mt76_queue {
+@@ -260,6 +260,7 @@ struct mt76_queue {
  	int npu_irq;
  	bool stopped;
  	bool blocked;
@@ -38,21 +36,49 @@ index fcfe494..89980b8 100644
  	bool npu_irq_registered;
  
  	u8 buf_offset;
-diff --git a/npu.c b/npu.c
-index 7afb450..8b68127 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -186,6 +186,9 @@ static irqreturn_t mt76_npu_irq_handler(int irq, void *q_instance)
+@@ -169,7 +169,8 @@ static int mt76_npu_rx_poll(struct napi_
+ 
+ 	mt76_npu_fill_rx_queue(dev, &dev->q_rx[qid]);
+ out:
+-	if (done < budget && napi_complete(napi))
++	if (done < budget && napi_complete(napi) && npu &&
++	    READ_ONCE(q->npu_irq_registered))
+ 		dev->drv->rx_poll_complete(dev, qid);
+ 
+ 	rcu_read_unlock();
+@@ -183,6 +184,7 @@ static irqreturn_t mt76_npu_irq_handler(
+ 	struct mt76_dev *dev = q->dev;
+ 	int qid = q - &dev->q_rx[0];
+ 	int index = qid - MT_RXQ_NPU0;
++	irqreturn_t ret = IRQ_NONE;
  	struct airoha_npu *npu;
  	u32 status;
  
-+	if (!READ_ONCE(q->npu_irq_registered))
-+		return IRQ_HANDLED;
-+
- 	rcu_read_lock();
+@@ -193,14 +195,18 @@ static irqreturn_t mt76_npu_irq_handler(
+ 		goto out;
  
- 	npu = rcu_dereference(dev->mmio.npu);
-@@ -277,7 +280,7 @@ int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q)
+ 	status = airoha_npu_wlan_get_irq_status(npu, index);
+-	airoha_npu_wlan_set_irq_status(npu, status);
++	if (!status)
++		goto out;
+ 
++	airoha_npu_wlan_set_irq_status(npu, status);
+ 	airoha_npu_wlan_disable_irq(npu, index);
+-	napi_schedule(&dev->napi[qid]);
++	if (READ_ONCE(q->npu_irq_registered))
++		napi_schedule(&dev->napi[qid]);
++	ret = IRQ_HANDLED;
+ out:
+ 	rcu_read_unlock();
+ 
+-	return IRQ_HANDLED;
++	return ret;
+ }
+ 
+ int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
+@@ -277,7 +283,7 @@ int mt76_npu_rx_queue_init(struct mt76_d
  	err = dev->queue_ops->alloc(dev, q, 0, size,
  				    MT76_NPU_RX_BUF_SIZE, 0);
  	if (err)
@@ -61,7 +87,7 @@ index 7afb450..8b68127 100644
  
  	name = devm_kasprintf(dev->dev, GFP_KERNEL, "mt76-npu.%d", index);
  	if (!name) {
-@@ -286,25 +289,34 @@ int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q)
+@@ -286,25 +292,34 @@ int mt76_npu_rx_queue_init(struct mt76_d
  	}
  
  	netif_napi_add(dev->napi_dev, &dev->napi[qid], mt76_npu_rx_poll);
@@ -103,7 +129,7 @@ index 7afb450..8b68127 100644
  	q->ndesc = 0;
  out:
  	mutex_unlock(&dev->mutex);
-@@ -315,8 +327,6 @@ EXPORT_SYMBOL_GPL(mt76_npu_rx_queue_init);
+@@ -315,8 +330,6 @@ EXPORT_SYMBOL_GPL(mt76_npu_rx_queue_init
  
  void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
  {
@@ -112,7 +138,7 @@ index 7afb450..8b68127 100644
  	struct airoha_npu *npu;
  	int i;
  
-@@ -324,53 +334,45 @@ void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
+@@ -324,53 +337,51 @@ void mt76_npu_rx_queues_deinit(struct mt
  	npu = rcu_dereference_protected(dev->mmio.npu,
  					lockdep_is_held(&dev->mutex));
  
@@ -149,13 +175,6 @@ index 7afb450..8b68127 100644
 -		devm_free_irq(dev->dev, irqs[i], q);
 -		napi_synchronize(&dev->napi[MT_RXQ_NPU0 + i]);
 -	}
--
--	mutex_lock(&dev->mutex);
--	npu = rcu_dereference_protected(dev->mmio.npu,
--					lockdep_is_held(&dev->mutex));
--	for (i = 0; i < ARRAY_SIZE(registered); i++) {
--		struct mt76_queue *q = &dev->q_rx[MT_RXQ_NPU0 + i];
--		u32 status;
 +		irq_registered = READ_ONCE(q->npu_irq_registered);
 +		napi_registered = READ_ONCE(q->npu_napi_registered);
 +		if (irq_registered) {
@@ -165,27 +184,39 @@ index 7afb450..8b68127 100644
 +				airoha_npu_wlan_set_irq_status(npu, status);
 +				airoha_npu_wlan_disable_irq(npu, index);
 +			}
-+
-+			devm_free_irq(dev->dev, q->npu_irq, q);
-+			q->npu_irq = -1;
 +		}
  
--		if (!registered[i])
--			continue;
+-	mutex_lock(&dev->mutex);
+-	npu = rcu_dereference_protected(dev->mmio.npu,
+-					lockdep_is_held(&dev->mutex));
+-	for (i = 0; i < ARRAY_SIZE(registered); i++) {
+-		struct mt76_queue *q = &dev->q_rx[MT_RXQ_NPU0 + i];
+-		u32 status;
 +		if (napi_registered) {
 +			napi_disable(&dev->napi[i]);
 +			netif_napi_del(&dev->napi[i]);
 +			WRITE_ONCE(q->npu_napi_registered, false);
 +		}
  
--		q->npu_irq = -1;
--		if (!npu)
+-		if (!registered[i])
 -			continue;
++		/* Drain any in-flight poll RCU section before the final IRQ mask. */
++		if (irq_registered || napi_registered)
++			synchronize_rcu();
++
 +		/* A poll already completing can race the first IRQ mask. */
 +		if (npu && (irq_registered || napi_registered)) {
 +			status = airoha_npu_wlan_get_irq_status(npu, index);
 +			airoha_npu_wlan_set_irq_status(npu, status);
 +			airoha_npu_wlan_disable_irq(npu, index);
++		}
+ 
+-		q->npu_irq = -1;
+-		if (!npu)
+-			continue;
++		if (irq_registered) {
++			devm_free_irq(dev->dev, q->npu_irq, q);
++			q->npu_irq = -1;
 +		}
  
 -		status = airoha_npu_wlan_get_irq_status(npu, i);
@@ -200,7 +231,7 @@ index 7afb450..8b68127 100644
  	}
  	mutex_unlock(&dev->mutex);
  }
-@@ -615,8 +617,6 @@ void mt76_npu_deinit(struct mt76_dev *dev)
+@@ -615,8 +626,6 @@ void mt76_npu_deinit(struct mt76_dev *de
  	mutex_unlock(&dev->mutex);
  	synchronize_rcu();
  
@@ -209,6 +240,3 @@ index 7afb450..8b68127 100644
  	dev->dma_dev = dev->dev;
  
  	if (npu)
--- 
-2.43.0
-
