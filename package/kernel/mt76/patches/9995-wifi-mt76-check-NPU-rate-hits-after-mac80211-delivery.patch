@@ -70,7 +70,7 @@ Assisted-by: Codex:GPT-6.2-astra
  	spin_unlock(&dev->rx_lock);
 --- a/mt76.h
 +++ b/mt76.h
-@@ -760,6 +760,7 @@ struct mt76_rx_status {
+@@ -759,6 +759,7 @@ struct mt76_rx_status {
  	u8 phy_idx:2;
  	u8 aggr:1;
  	u8 npu_deagg:1;
@@ -78,7 +78,7 @@ Assisted-by: Codex:GPT-6.2-astra
  	u8 qos_ctl;
  	u16 seqno;
  
-@@ -779,11 +780,14 @@ struct mt76_rx_status {
+@@ -778,11 +779,14 @@ struct mt76_rx_status {
  		} eht;
  	};
  
@@ -94,7 +94,7 @@ Assisted-by: Codex:GPT-6.2-astra
  };
  
  struct mt76_freq_range_power {
-@@ -1703,8 +1707,9 @@ int mt76_testmode_set_state(struct mt76_
+@@ -1702,8 +1706,9 @@ int mt76_testmode_set_state(struct mt76_
  int mt76_testmode_alloc_skb(struct mt76_phy *phy, u32 len);
  
  #ifdef CONFIG_MT76_NPU
@@ -106,7 +106,7 @@ Assisted-by: Codex:GPT-6.2-astra
  int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
  			 struct sk_buff *skb, struct mt76_queue_buf *buf,
  			 void *txwi_ptr);
-@@ -1729,8 +1734,13 @@ int mt76_npu_send_txrx_addr_wait(struct
+@@ -1728,8 +1733,13 @@ int mt76_npu_send_txrx_addr_wait(struct
  				 u32 o_status_addr, u32 o_count_addr,
  				 unsigned long deadline);
  #else
@@ -228,7 +228,7 @@ Assisted-by: Codex:GPT-6.2-astra
  #include "mt76.h"
  #include "dma.h"
  #include "mt76_connac.h"
-@@ -204,30 +205,42 @@ static struct sk_buff *mt76_npu_dequeue(
+@@ -204,33 +205,45 @@ static struct sk_buff *mt76_npu_dequeue(
  	return skb;
  }
  
@@ -243,40 +243,45 @@ Assisted-by: Codex:GPT-6.2-astra
  
  	if (!mt76_npu_device_active(dev))
  		return;
++	if (hash == FIELD_MAX(NPU_RX_DMA_FOE_ID_MASK))
++		return;
+ 
+-	rcu_read_lock();
 +	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
-+	if (station && hash != U16_MAX &&
++	if (station &&
 +	    FIELD_GET(NPU_RX_DMA_CRSN_MASK, info) == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
 +		status->npu_foe = hash + 1;
 +}
 +EXPORT_SYMBOL_GPL(mt76_npu_rx_info);
  
--	rcu_read_lock();
+-	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
+-	if (!ppe_dev)
+-		goto out;
 +void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif, const u8 *addr)
 +{
 +	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
  
--	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
--	if (!ppe_dev)
+-	hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
+-	if (hash == FIELD_MAX(NPU_RX_DMA_FOE_ID_MASK))
 -		goto out;
 +	if (mt76_npu_device_active(dev) && wdev && wdev->netdev)
 +		netevent_bridge_path_change(wdev->netdev, addr);
 +}
 +EXPORT_SYMBOL_GPL(mt76_npu_flush_sta);
  
--	hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
 -	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
 +void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb, u16 hash)
 +{
 +	struct wireless_dev *wdev = skb->dev->ieee80211_ptr;
 +	struct airoha_ppe_dev *ppe_dev;
-+
-+	if (!wdev || wdev->netdev != skb->dev ||
-+	    (wdev->iftype != NL80211_IFTYPE_AP && wdev->iftype != NL80211_IFTYPE_AP_VLAN))
-+		return;
  
 -	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
 -	if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
 -		skb_set_mac_header(skb, 0);
++	if (!wdev || wdev->netdev != skb->dev ||
++	    (wdev->iftype != NL80211_IFTYPE_AP && wdev->iftype != NL80211_IFTYPE_AP_VLAN))
++		return;
++
 +	rcu_read_lock();
 +	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
 +	if (ppe_dev && mt76_npu_device_active(dev))

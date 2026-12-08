@@ -7,11 +7,12 @@ CPU using the upper bits of a 32-bit hash through reciprocal_scale().
 Every 16-bit value therefore selects the first CPU in a multi-CPU RPS
 map, concentrating host receive work and its backlog on that CPU.
 
-Mix the flow-table index with jhash_1word() before setting the skb hash,
-matching the existing Airoha Ethernet receive path. Keep the original
-16-bit index for PPE flow binding and retain per-flow hash stability.
+Bail out early on the invalid 0xffff sentinel so non-indexed frames keep
+software hashing and cannot reach PPE binding (even on 65536-entry
+dual-PPE systems where ppe_hash_mask is 0xffff), and mix valid
+flow-table indices with jhash_1word() before setting the skb hash.
 
-Fixes: 141a81557070 ("wifi: mt76: Introduce the NPU generic layer")
+Fixes: 7fb554b1b623 ("wifi: mt76: Introduce the NPU generic layer")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 --- a/npu.c
 +++ b/npu.c
@@ -23,11 +24,14 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  #include <linux/kernel.h>
  #include <net/flow_offload.h>
  #include <net/pkt_cls.h>
-@@ -204,7 +205,7 @@ void mt76_npu_check_ppe(struct mt76_dev
+@@ -204,7 +205,10 @@ void mt76_npu_check_ppe(struct mt76_dev
  		goto out;
  
  	hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
 -	skb_set_hash(skb, hash, PKT_HASH_TYPE_L4);
++	if (hash == FIELD_MAX(NPU_RX_DMA_FOE_ID_MASK))
++		goto out;
++
 +	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
  
  	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
