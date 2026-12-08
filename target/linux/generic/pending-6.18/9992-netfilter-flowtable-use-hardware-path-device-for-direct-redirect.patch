@@ -32,7 +32,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  #include <net/ip.h>
  #include <net/inet_dscp.h>
  #include <net/netfilter/nf_tables.h>
-@@ -117,6 +118,41 @@
+@@ -117,6 +118,41 @@ out:
  	return __dev_fill_forward_path(ctx, ha, stack);
  }
  
@@ -74,7 +74,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  static void nft_br_vlan_dev_fill_forward_path(const struct nft_pktinfo *pkt,
  					      struct net_device_path_ctx *ctx)
  {
-@@ -196,6 +232,7 @@
+@@ -196,6 +232,7 @@ static int nft_dev_path_info(const struc
  		case DEV_PATH_IEEE80211:
  		case DEV_PATH_DSA:
  		case DEV_PATH_VLAN:
@@ -82,18 +82,19 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		case DEV_PATH_PPPOE:
  			if (is_zero_ether_addr(info->h_source))
  				memcpy(info->h_source, path->dev->dev_addr, ETH_ALEN);
-@@ -203,6 +240,10 @@
+@@ -203,6 +240,11 @@ static int nft_dev_path_info(const struc
  			if (path->type == DEV_PATH_ETHERNET ||
  			    path->type == DEV_PATH_IEEE80211)
  				break;
 +			if (path->type == DEV_PATH_LAG) {
-+				info->outdev = path->dev;
++				if (!info->outdev)
++					info->outdev = path->dev;
 +				break;
 +			}
  			if (path->type == DEV_PATH_DSA) {
  				i = stack->num_paths;
  				break;
-@@ -308,12 +349,15 @@
+@@ -308,12 +350,15 @@ static int nft_dev_forward_path(const st
  		.ieee80211 = true,
  	};
  	struct nft_forward_info info = {};
