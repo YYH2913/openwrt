@@ -22,7 +22,17 @@ Assisted-by: Codex:GPT-5.6-sol
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 --- a/drivers/net/pcs/airoha/pcs-airoha-common.c
 +++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
-@@ -491,6 +491,80 @@ static void airoha_pcs_get_state(struct
+@@ -427,6 +427,9 @@ static void airoha_pcs_get_state_usxgmii
+ 	state->an_complete = !!(an_done & AIROHA_PCS_USXGMII_PCS_AN_COMPLETE);
+ 
+ 	phylink_decode_usxgmii_word(state, lpa);
++
++	if (state->speed == SPEED_10)
++		state->link = false;
+ }
+ 
+ static void airoha_pcs_get_state_10gbaser(struct airoha_pcs_priv *priv, int index,
+@@ -491,6 +494,80 @@ static void airoha_pcs_get_state(struct
  	}
  }
  

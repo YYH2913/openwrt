@@ -84,19 +84,28 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  			if (fl_out_diff_tmp < fl_out_diff) {
  				fl_out = fl_out_tmp;
  				fl_out_diff = fl_out_diff_tmp;
-@@ -1886,12 +1888,12 @@ retry_calibration:
+@@ -1886,19 +1888,18 @@ retry_calibration:
  	 * If it's detected that the FreqDet module is not locked, retry
  	 * calibration. From observation on real hardware with a 10g SFP module,
  	 * it required a maximum of an additional calibration to actually make
 -	 * the FreqDet module to lock. Try 10 times before failing to handle
 -	 * really strange case.
-+	 * the FreqDet module to lock. Try AIROHA_PCS_MAX_CALIBRATION_TRY times
-+	 * before failing to handle really strange cases.
++	 * the FreqDet module to lock. Attempt calibration up to
++	 * AIROHA_PCS_MAX_CALIBRATION_TRY times before failing to handle really
++	 * strange cases.
  	 */
  	regmap_read(pcs_pma, AIROHA_PCS_PMA_RX_FREQDET, &val);
  	if (!(val & AIROHA_PCS_PMA_FBCK_LOCK)) {
 -		if (calibration_try > AIROHA_PCS_MAX_CALIBRATION_TRY) {
-+		if (calibration_try >= AIROHA_PCS_MAX_CALIBRATION_TRY) {
- 			dev_err(priv->dev, "No FBCK Lock from FreqDet module after %d calibration try. PCS won't work.\n",
+-			dev_err(priv->dev, "No FBCK Lock from FreqDet module after %d calibration try. PCS won't work.\n",
++		if (++calibration_try >= AIROHA_PCS_MAX_CALIBRATION_TRY) {
++			dev_err(priv->dev, "No FBCK Lock from FreqDet module after %d calibration tries. PCS won't work.\n",
  				AIROHA_PCS_MAX_CALIBRATION_TRY);
  			return -EIO;
+ 		}
+ 
+-		calibration_try++;
+-
+ 		dev_dbg(priv->dev, "No FBCK Lock from FreqDet module, retry calibration.\n");
+ 		goto retry_calibration;
+ 	}

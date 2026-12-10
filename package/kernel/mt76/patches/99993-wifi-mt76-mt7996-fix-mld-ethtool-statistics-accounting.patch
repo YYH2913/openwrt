@@ -64,7 +64,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  }
  
  static
-@@ -3084,23 +3100,48 @@ void mt7996_get_et_stats(struct ieee8021
+@@ -3084,23 +3100,49 @@ void mt7996_get_et_stats(struct ieee8021
  			 struct ieee80211_vif *vif,
  			 struct ethtool_stats *stats, u64 *data)
  {
@@ -97,7 +97,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +	links = vif->active_links ?: vif->valid_links;
 +	phy = NULL;
 +	if (!links) {
-+		phy = mt7996_vif_link_phy(&mvif->deflink);
++		if (mvif->deflink.mt76.mvif)
++			phy = mt7996_vif_link_phy(&mvif->deflink);
 +	} else {
 +		unsigned int link_id;
 +

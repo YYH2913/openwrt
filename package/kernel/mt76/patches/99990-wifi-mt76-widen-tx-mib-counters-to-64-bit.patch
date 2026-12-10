@@ -63,6 +63,21 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		else
  			seq_puts(file, "\n");
  	}
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1833,9 +1833,9 @@ void mt7915_mac_update_stats(struct mt79
+ 	mib->tx_bf_rx_fb_nr_cnt += FIELD_GET(MT_ETBF_PAR_RPT0_FB_NR, cnt);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(mib->tx_amsdu); i++) {
+-		cnt = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
+-		mib->tx_amsdu[i] += cnt;
+-		mib->tx_amsdu_cnt += cnt;
++		val = mt76_rr(dev, MT_PLE_AMSDU_PACK_MSDU_CNT(i));
++		mib->tx_amsdu[i] += val;
++		mib->tx_amsdu_cnt += val;
+ 	}
+ 
+ 	if (is_mt7915(&dev->mt76)) {
 --- a/mt792x_debugfs.c
 +++ b/mt792x_debugfs.c
 @@ -1,6 +1,7 @@
