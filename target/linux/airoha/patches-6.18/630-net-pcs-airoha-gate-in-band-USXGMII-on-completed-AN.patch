@@ -30,7 +30,7 @@ index 1510557..78d7462 100644
  					 struct phylink_link_state *state)
  {
  	const struct airoha_pcs_match_data *data = priv->data;
-@@ -424,6 +425,10 @@ static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index
+@@ -424,9 +425,13 @@ static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index
  
  	state->link = !!(lpa & MDIO_USXGMII_LINK);
  	state->an_complete = !!(an_done & AIROHA_PCS_USXGMII_PCS_AN_COMPLETE);
@@ -40,6 +40,9 @@ index 1510557..78d7462 100644
 +	}
  
  	phylink_decode_usxgmii_word(state, lpa);
+ 
+ 	if (state->speed == SPEED_10)
+ 		state->link = false;
  }
 @@ -480,7 +485,7 @@ static void airoha_pcs_get_state(struct phylink_pcs *pcs,
  		airoha_pcs_get_state_hsgmii(priv, port->index, state);

@@ -54,10 +54,11 @@ index 78d7462..683be03 100644
  		state->link = false;
  		return;
  	}
-@@ -431,6 +433,14 @@ static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index
- 	}
- 
+@@ -434,7 +436,15 @@ static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index
  	phylink_decode_usxgmii_word(state, lpa);
+ 
+ 	if (state->speed == SPEED_10)
+ 		state->link = false;
 +
 +	/* phylink reprograms the resolved speed only across a link edge.
 +	 * Keep reporting down until pcs_link_down clears the applied speed;

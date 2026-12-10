@@ -7,9 +7,12 @@ list, the TX unblock flag and the TX worker. This can leak completed skbs
 and leave transmissions stopped despite newly available tokens.
 
 Finish the valid prefix through the normal completion epilogue instead.
-Check the complete fixed header and every whole info word, including the
-version 7 pair extension, before reading them. Pull a fragmented TXFREE
-skb into linear storage before giving the full length to the parser.
+Validate the complete fixed header and every whole info word, including
+the version 7 pair extension, before reading them. Keep the linear fast
+path when pskb_may_pull(skb, skb->len) succeeds, and fall back to
+allocation-free skb_header_pointer() word reads on fragmented TXFREE skbs
+if linearization fails so live TX tokens are never stranded under memory
+pressure.
 
 The incomplete-batch warning was observed on an XR1710G NPU receive queue.
 NPU/PPE forwarding, hardware queues and airtime limits are unchanged.
@@ -18,52 +21,142 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -1263,11 +1263,16 @@
+@@ -1253,23 +1253,53 @@ out:
+ 	mt76_put_txwi(mdev, t);
+ }
+ 
++static bool
++mt7996_mac_tx_free_word(const void *data, int len, const struct sk_buff *skb,
++			unsigned int off, u32 *val)
++{
++	__le32 word;
++
++	if (len < 0 || off > (unsigned int)len ||
++	    (unsigned int)len - off < sizeof(word))
++		return false;
++
++	if (skb) {
++		const __le32 *ptr;
++
++		ptr = skb_header_pointer(skb, off, sizeof(word), &word);
++		if (!ptr)
++			return false;
++		*val = le32_to_cpu(*ptr);
++	} else {
++		memcpy(&word, (const u8 *)data + off, sizeof(word));
++		*val = le32_to_cpu(word);
++	}
++
++	return true;
++}
++
+ static void
+-mt7996_mac_tx_free(struct mt7996_dev *dev, void *data, int len)
++mt7996_mac_tx_free(struct mt7996_dev *dev, const void *data, int len,
++		   const struct sk_buff *skb)
+ {
+-	__le32 *tx_free = (__le32 *)data, *cur_info;
+ 	struct mt76_dev *mdev = &dev->mt76;
+ 	struct mt76_phy *phy2 = mdev->phys[MT_BAND1];
+ 	struct mt76_phy *phy3 = mdev->phys[MT_BAND2];
+ 	struct ieee80211_link_sta *link_sta = NULL;
+ 	struct mt76_txwi_cache *txwi;
  	struct mt76_wcid *wcid = NULL;
  	LIST_HEAD(free_list);
- 	struct sk_buff *skb, *tmp;
+-	struct sk_buff *skb, *tmp;
 -	void *end = data + len;
-+	void *end;
++	struct sk_buff *free_skb, *tmp;
++	unsigned int off;
++	u32 hdr0, hdr1;
  	bool wake = false;
  	u16 total, count = 0;
  	u8 ver;
  
-+	if (len < 2 * (int)sizeof(*tx_free))
++	if (!mt7996_mac_tx_free_word(data, len, skb, 0, &hdr0) ||
++	    !mt7996_mac_tx_free_word(data, len, skb, sizeof(__le32), &hdr1))
 +		return;
-+
-+	end = data + len;
 +
  	/* clean DMA queues and unmap buffers first */
  	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_PSD], false);
  	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], false);
-@@ -1289,8 +1294,8 @@
+@@ -1281,21 +1311,21 @@ mt7996_mac_tx_free(struct mt7996_dev *de
+ 		mt76_queue_tx_cleanup(dev, phy3->q_tx[MT_TXQ_BE], false);
+ 	}
+ 
+-	ver = le32_get_bits(tx_free[1], MT_TXFREE1_VER);
++	ver = FIELD_GET(MT_TXFREE1_VER, hdr1);
+ 	if (WARN_ON_ONCE(ver < 5))
+ 		return;
+ 
+-	total = le32_get_bits(tx_free[0], MT_TXFREE0_MSDU_CNT);
+-	for (cur_info = &tx_free[2]; count < total; cur_info++) {
++	total = FIELD_GET(MT_TXFREE0_MSDU_CNT, hdr0);
++	for (off = 2 * sizeof(__le32); count < total; off += sizeof(__le32)) {
  		u32 msdu, info;
  		u8 i;
  
 -		if (WARN_ON_ONCE((void *)cur_info >= end))
 -			return;
-+		if (WARN_ON_ONCE(end - (void *)cur_info < sizeof(*cur_info)))
++		if (WARN_ON_ONCE(!mt7996_mac_tx_free_word(data, len, skb,
++							  off, &info)))
 +			break;
  		/* 1'b1: new wcid pair.
  		 * 1'b0: msdu_id with the same 'wcid pair' as above.
  		 */
-@@ -1312,7 +1317,8 @@
+-		info = le32_to_cpu(*cur_info);
+ 		if (info & MT_TXFREE_INFO_PAIR) {
+ 			struct ieee80211_sta *sta;
+ 			u16 idx;
+@@ -1312,9 +1342,15 @@ mt7996_mac_tx_free(struct mt7996_dev *de
  				goto next;
  next:
  			/* ver 7 has a new DW with pair = 1, skip it */
 -			if (ver == 7 && ((void *)(cur_info + 1) < end) &&
-+			if (ver == 7 &&
-+			    end - (void *)(cur_info + 1) >= sizeof(*cur_info) &&
- 			    (le32_to_cpu(*(cur_info + 1)) & MT_TXFREE_INFO_PAIR))
- 				cur_info++;
+-			    (le32_to_cpu(*(cur_info + 1)) & MT_TXFREE_INFO_PAIR))
+-				cur_info++;
++			if (ver == 7) {
++				u32 next_info;
++
++				if (mt7996_mac_tx_free_word(data, len, skb,
++							    off + sizeof(__le32),
++							    &next_info) &&
++				    (next_info & MT_TXFREE_INFO_PAIR))
++					off += sizeof(__le32);
++			}
  			continue;
-@@ -1602,7 +1608,8 @@
+ 		} else if (info & MT_TXFREE_INFO_HEADER) {
+ 			u32 tx_retries = 0, tx_failed = 0, count;
+@@ -1352,9 +1384,9 @@ next:
+ 
+ 	mt76_worker_schedule(&dev->mt76.tx_worker);
+ 
+-	list_for_each_entry_safe(skb, tmp, &free_list, list) {
+-		skb_list_del_init(skb);
+-		napi_consume_skb(skb, 1);
++	list_for_each_entry_safe(free_skb, tmp, &free_list, list) {
++		skb_list_del_init(free_skb);
++		napi_consume_skb(free_skb, 1);
+ 	}
+ }
+ 
+@@ -1561,7 +1593,7 @@ bool mt7996_rx_check(struct mt76_dev *md
+ 
+ 	switch (type) {
+ 	case PKT_TYPE_TXRX_NOTIFY:
+-		mt7996_mac_tx_free(dev, data, len);
++		mt7996_mac_tx_free(dev, data, len, NULL);
+ 		return false;
+ 	case PKT_TYPE_TXS:
+ 		for (rxd += MT_TXS_HDR_SIZE; rxd + MT_TXS_SIZE <= end; rxd += MT_TXS_SIZE)
+@@ -1602,7 +1634,10 @@ void mt7996_queue_rx_skb(struct mt76_dev
  			break;
  		}
  
 -		mt7996_mac_tx_free(dev, skb->data, skb->len);
 +		if (pskb_may_pull(skb, skb->len))
-+			mt7996_mac_tx_free(dev, skb->data, skb->len);
++			mt7996_mac_tx_free(dev, skb->data, skb->len, NULL);
++		else
++			mt7996_mac_tx_free(dev, NULL, skb->len, skb);
  		napi_consume_skb(skb, 1);
  		break;
  	case PKT_TYPE_RX_EVENT:
