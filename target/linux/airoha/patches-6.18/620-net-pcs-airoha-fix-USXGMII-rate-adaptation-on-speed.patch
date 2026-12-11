@@ -32,10 +32,25 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  }
  
  static void airoha_pcs_get_state_10gbaser(struct airoha_pcs_priv *priv, int index,
-@@ -491,6 +494,80 @@ static void airoha_pcs_get_state(struct
+@@ -491,6 +494,100 @@ static void airoha_pcs_get_state(struct
  	}
  }
  
++static int airoha_pcs_validate(struct phylink_pcs *pcs,
++			       unsigned long *supported,
++			       const struct phylink_link_state *state)
++{
++	/* Airoha USXGMII mode and rate-adaptation registers only support
++	 * 100M/1G/2.5G/5G/10G (no 10M encoding).
++	 */
++	if (state->interface == PHY_INTERFACE_MODE_USXGMII) {
++		phylink_clear(supported, 10baseT_Half);
++		phylink_clear(supported, 10baseT_Full);
++	}
++
++	return 0;
++}
++
 +static void airoha_pcs_set_rate_adaptation(struct airoha_pcs_maps *maps,
 +					   bool bypass)
 +{
@@ -56,8 +71,12 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +}
 +
 +static int airoha_pcs_set_usxgmii_speed(struct airoha_pcs_maps *maps,
++					unsigned int neg_mode,
++					phy_interface_t interface,
 +					int speed)
 +{
++	bool force_mode = interface == PHY_INTERFACE_MODE_10GBASER ||
++			  neg_mode != PHYLINK_PCS_NEG_INBAND_ENABLED;
 +	bool bypass;
 +	u32 mode;
 +	u32 rate_adapt;
@@ -94,11 +113,12 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +
 +	airoha_pcs_set_rate_adaptation(maps, bypass);
 +
-+	regmap_update_bits(maps->usxgmii_pcs,
-+			   AIROHA_PCS_USXGMII_PCS_AN_CONTROL_7,
-+			   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE |
-+			   AIROHA_PCS_USXGMII_MODE,
-+			   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE | mode);
++	if (force_mode)
++		regmap_update_bits(maps->usxgmii_pcs,
++				   AIROHA_PCS_USXGMII_PCS_AN_CONTROL_7,
++				   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE |
++				   AIROHA_PCS_USXGMII_MODE,
++				   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE | mode);
 +
 +	regmap_update_bits(maps->hsgmii_rate_adp,
 +			   AIROHA_PCS_HSGMII_RATE_ADAPT_CTRL_11,
@@ -113,7 +133,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  static int airoha_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
  			     phy_interface_t interface,
  			     const unsigned long *advertising,
-@@ -743,67 +817,32 @@ static void airoha_pcs_link_up(struct ph
+@@ -743,67 +837,33 @@ static void airoha_pcs_link_up(struct ph
  	struct airoha_pcs_priv *priv = port->priv;
  	const struct airoha_pcs_match_data *data;
  	struct airoha_pcs_maps *maps;
@@ -197,12 +217,13 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
 +	if (interface == PHY_INTERFACE_MODE_USXGMII ||
 +	    interface == PHY_INTERFACE_MODE_10GBASER) {
-+		ret = airoha_pcs_set_usxgmii_speed(maps, speed);
++		ret = airoha_pcs_set_usxgmii_speed(maps, neg_mode, interface,
++						   speed);
 +	} else if (neg_mode != PHYLINK_PCS_NEG_INBAND_ENABLED) {
  		if (interface == PHY_INTERFACE_MODE_SGMII ||
  		    interface == PHY_INTERFACE_MODE_1000BASEX) {
  			u32 force_speed;
-@@ -879,6 +918,11 @@ static void airoha_pcs_link_up(struct ph
+@@ -879,6 +933,11 @@ static void airoha_pcs_link_up(struct ph
  		}
  	}
  
@@ -214,3 +235,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (data->link_up)
  		data->link_up(priv, port->index);
  
+@@ -975,6 +1034,7 @@ static unsigned int airoha_pcs_inband_ca
+ }
+ 
+ static const struct phylink_pcs_ops airoha_pcs_ops = {
++	.pcs_validate = airoha_pcs_validate,
+ 	.pcs_inband_caps = airoha_pcs_inband_caps,
+ 	.pcs_pre_config = airoha_pcs_pre_config,
+ 	.pcs_post_config = airoha_pcs_post_config,
