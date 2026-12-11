@@ -11,11 +11,9 @@ Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
  drivers/crypto/inside-secure/eip93/eip93-cipher.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)
 
-diff --git a/drivers/crypto/inside-secure/eip93/eip93-cipher.c b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
-index 0713c71ab458..b91586853c27 100644
 --- a/drivers/crypto/inside-secure/eip93/eip93-cipher.c
 +++ b/drivers/crypto/inside-secure/eip93/eip93-cipher.c
-@@ -320,7 +320,7 @@ struct eip93_alg_template eip93_alg_ecb_des = {
+@@ -320,7 +320,7 @@ struct eip93_alg_template eip93_alg_ecb_
  		.ivsize	= 0,
  		.base = {
  			.cra_name = "ecb(des)",

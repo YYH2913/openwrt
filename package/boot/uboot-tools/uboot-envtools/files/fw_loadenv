@@ -11,7 +11,7 @@ if (fs.lsdir(path)) {
 	exit(0);
 }
 
-if (!fs.stat('/etc/fw_env.config') && fs.error() == 'No such file or directory')
+if (!fs.lstat('/etc/fw_env.config') && fs.error() == 'No such file or directory')
 	exit(0);
 
 let fp = fs.popen('fw_printenv');

@@ -398,9 +398,10 @@ Index: linux-6.18.44/drivers/net/pcs/airoha/pcs-airoha-common.c
  	case PHY_INTERFACE_MODE_USXGMII:
  		regmap_set_bits(maps->usxgmii_pcs, AIROHA_PCS_USXGMII_PCS_AN_CONTROL_0,
  				AIROHA_PCS_USXGMII_AN_RESTART);
-@@ -849,78 +998,14 @@ static void airoha_pcs_link_up(struct ph
+@@ -849,79 +998,15 @@ static void airoha_pcs_link_up(struct ph
  	    interface == PHY_INTERFACE_MODE_10GBASER) {
- 		ret = airoha_pcs_set_usxgmii_speed(maps, speed);
+ 		ret = airoha_pcs_set_usxgmii_speed(maps, neg_mode, interface,
+ 						   speed);
  	} else if (neg_mode != PHYLINK_PCS_NEG_INBAND_ENABLED) {
 -		if (interface == PHY_INTERFACE_MODE_SGMII ||
 -		    interface == PHY_INTERFACE_MODE_1000BASEX) {

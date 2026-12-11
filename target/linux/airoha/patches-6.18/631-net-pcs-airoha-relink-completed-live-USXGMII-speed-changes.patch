@@ -8,23 +8,19 @@ The phylink resolver does not call pcs_link_up again when the received
 USXGMII speed changes while the link bit stays asserted. The Airoha PCS
 and GDM fragment programming retain the previous resolved speed.
 
-Keep a per-port applied speed and report link down until pcs_link_down
-has invalidated that speed. The next resolve programs the new speed
-through the existing link_up callback. Diagnostic state reads cannot
-consume the required edge. Initialize and invalidate the cache at
-probe, pre_config and link_down; fixed modes are unchanged.
-
-Private candidate only: actual-source tests reproduce the missed edge,
-but historical corrected-rate experiments did not recover the Oct11
-one-way datapath stall. This is not a proven root-cause fix and has not
-been deployed.
+Keep a per-port applied speed (initialized and cleared at probe,
+pre_config, and link_down, and reapplied if pcs_config runs while a
+USXGMII speed is active) and report link down until pcs_link_down has
+invalidated that speed. The next resolve programs the new speed through
+the existing link_up callback. Diagnostic state reads cannot consume the
+required edge; fixed modes are unchanged.
 
 Assisted-by: Codex:GPT-5.6-sol
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
- drivers/net/pcs/airoha/pcs-airoha-common.c | 24 ++++++++++++++++++----
+ drivers/net/pcs/airoha/pcs-airoha-common.c | 32 +++++++++++++++++++++++++---
  drivers/net/pcs/airoha/pcs-airoha.h        |  1 +
- 2 files changed, 21 insertions(+), 4 deletions(-)
+ 2 files changed, 29 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/net/pcs/airoha/pcs-airoha-common.c b/drivers/net/pcs/airoha/pcs-airoha-common.c
 index 78d7462..683be03 100644
@@ -79,7 +75,22 @@ index 78d7462..683be03 100644
  		break;
  	case PHY_INTERFACE_MODE_10GBASER:
  		airoha_pcs_get_state_10gbaser(priv, port->index, state);
-@@ -1027,6 +1037,9 @@ static void airoha_pcs_link_up(struct phylink_pcs *pcs, unsigned int neg_mode,
+@@ -935,6 +945,14 @@ static int airoha_pcs_config(struct phyl
+ 				AIROHA_PCS_HSGMII_AN_SGMII_RESET_PHY);
+ 	}
+ 
++	if (interface == PHY_INTERFACE_MODE_USXGMII) {
++		int speed = READ_ONCE(port->usxgmii_speed);
++
++		if (speed != SPEED_UNKNOWN)
++			airoha_pcs_set_usxgmii_speed(maps, neg_mode,
++						     interface, speed);
++	}
++
+ 	/* Configure Flow Control on XFI */
+ 	regmap_update_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
+ 			   AIROHA_PCS_XFI_TX_FC_EN | AIROHA_PCS_XFI_RX_FC_EN,
+@@ -1042,6 +1060,9 @@ static void airoha_pcs_link_up(struct ph
  			  AIROHA_PCS_XFI_RXMBI_STOP |
  			  AIROHA_PCS_XFI_TXMPI_STOP |
  			  AIROHA_PCS_XFI_TXMBI_STOP);
@@ -89,7 +100,7 @@ index 78d7462..683be03 100644
  }
  
  static void airoha_pcs_link_down(struct phylink_pcs *pcs)
-@@ -1036,6 +1049,7 @@ static void airoha_pcs_link_down(struct phylink_pcs *pcs)
+@@ -1051,6 +1072,7 @@ static void airoha_pcs_link_down(struct phylink_pcs *pcs)
  	struct airoha_pcs_maps *maps;
  
  	maps = &priv->maps[port->index];
@@ -97,7 +108,7 @@ index 78d7462..683be03 100644
  
  	/* MPI MBI disable */
  	regmap_set_bits(maps->pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
-@@ -1054,6 +1068,7 @@ static void airoha_pcs_pre_config(struct phylink_pcs *pcs,
+@@ -1069,6 +1091,7 @@ static void airoha_pcs_pre_config(struct phylink_pcs *pcs,
  
  	maps = &priv->maps[port->index];
  	port->initialized = false;
@@ -105,7 +116,7 @@ index 78d7462..683be03 100644
  
  	/* Select HSGMII or USXGMII in SCU regs */
  	airoha_pcs_setup_scu(priv, port->index, interface);
-@@ -1478,6 +1493,7 @@ static int airoha_pcs_probe(struct platform_device *pdev)
+@@ -1493,6 +1516,7 @@ static int airoha_pcs_probe(struct platform_device *pdev)
  
  		port->priv = priv;
  		port->index = index;
