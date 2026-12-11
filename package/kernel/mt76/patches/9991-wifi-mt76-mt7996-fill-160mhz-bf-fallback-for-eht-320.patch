@@ -18,9 +18,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  mt7996/mcu.c | 13 +++++++++++--
  1 file changed, 11 insertions(+), 2 deletions(-)
 
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index db59c3f..3a242be 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2418,6 +2418,15 @@
+@@ -3952,6 +3952,15 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
  		bf->ncol_gt_bw80 = nss_mcs;
  		break;
  	case IEEE80211_STA_RX_BW_320:
@@ -36,7 +38,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_320MHZ_MASK, ve->phy_cap_info[2]) +
  			  (EHT_PHY(CAP3_SOUNDING_DIM_320MHZ_MASK,
  				   ve->phy_cap_info[3]) << 1);
-@@ -2426,8 +2435,8 @@
+@@ -3960,8 +3969,8 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
  				      IEEE80211_EHT_MCS_NSS_RX);
  		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
  

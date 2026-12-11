@@ -18,19 +18,21 @@ This change does not alter the WFSYS reset sequence or IRQ lifecycle.
 
 Fixes: b7a6c0effff3 ("wifi: mt76: mt7996: enable full system reset support")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/dma.c b/mt7996/dma.c
+index ed5b532..4a00df0 100644
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -3,6 +3,8 @@
-  * Copyright (C) 2022 MediaTek Inc.
+@@ -4,6 +4,8 @@
   */
  
+ #include <linux/iopoll.h>
 +#include <linux/ktime.h>
 +
  #include "mt7996.h"
  #include "../dma.h"
  #include "mac.h"
-@@ -959,6 +961,54 @@ int mt7996_dma_init(struct mt7996_dev *d
- 	return 0;
+@@ -982,6 +984,54 @@ mt7996_wed_int_agent_disable(struct mt7996_dev *dev,
+ 		dev_warn(dev->mt76.dev, "WED interrupt agent still busy\n");
  }
  
 +int mt7996_dma_quiesce(struct mt7996_dev *dev)
@@ -84,9 +86,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
  {
  	struct mt76_phy *phy2 = dev->mt76.phys[MT_BAND1];
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 3a37a9a..ffba1f9 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2236,12 +2236,19 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2612,12 +2612,19 @@ mt7996_mac_restart(struct mt7996_dev *dev, bool *stop_failed)
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
@@ -106,7 +110,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt76_for_each_q_rx(mdev, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
-@@ -2251,6 +2258,9 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2627,6 +2634,9 @@ mt7996_mac_restart(struct mt7996_dev *dev, bool *stop_failed)
  			napi_enable(&dev->mt76.napi[i]);
  		}
  	}
@@ -116,19 +120,23 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
  	clear_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
  
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index de6e5a4..ffdf982 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -791,6 +791,7 @@ int mt7996_eeprom_get_target_power(struc
+@@ -1053,6 +1053,7 @@ int mt7996_eeprom_get_target_power(struct mt7996_dev *dev,
  s8 mt7996_eeprom_get_power_delta(struct mt7996_dev *dev, int band);
  bool mt7996_eeprom_has_background_radar(struct mt7996_dev *dev);
  int mt7996_dma_init(struct mt7996_dev *dev);
 +int mt7996_dma_quiesce(struct mt7996_dev *dev);
  void mt7996_dma_reset(struct mt7996_dev *dev, bool force);
  void mt7996_dma_prefetch(struct mt7996_dev *dev);
- void mt7996_dma_disable(struct mt7996_dev *dev, bool reset);
+ void mt7996_dma_rx_napi_disable(struct mt7996_dev *dev);
+diff --git a/mt7996/regs.h b/mt7996/regs.h
+index 794de23..fe743de 100644
 --- a/mt7996/regs.h
 +++ b/mt7996/regs.h
-@@ -474,7 +474,9 @@ enum offs_rev {
+@@ -503,7 +503,9 @@ enum offs_rev {
  
  #define MT_WFDMA0_GLO_CFG			MT_WFDMA0(0x208)
  #define MT_WFDMA0_GLO_CFG_TX_DMA_EN		BIT(0)

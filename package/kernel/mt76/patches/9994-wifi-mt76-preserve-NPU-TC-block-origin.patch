@@ -6,9 +6,11 @@ PPE can distinguish flowtable tuples from classifier cookies.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-6.2-astra
+diff --git a/npu.c b/npu.c
+index da78ac3..b7f1118 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -504,8 +504,8 @@ void mt76_npu_rx_queues_deinit(struct mt
+@@ -477,8 +477,8 @@ void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
  }
  EXPORT_SYMBOL_GPL(mt76_npu_rx_queues_deinit);
  
@@ -19,7 +21,7 @@ Assisted-by: Codex:GPT-6.2-astra
  {
  	struct mt76_phy *phy = cb_priv;
  
-@@ -516,14 +516,22 @@ static int mt76_npu_setup_tc_block_cb(en
+@@ -489,14 +489,22 @@ static int mt76_npu_setup_tc_block_cb(enum tc_setup_type type,
  		return -EOPNOTSUPP;
  
  	return airoha_ppe_dev_setup_tc_block_cb(phy->dev->mmio.ppe_dev,
@@ -47,7 +49,7 @@ Assisted-by: Codex:GPT-6.2-astra
  	static LIST_HEAD(block_cb_list);
  	struct flow_block_cb *block_cb;
  
-@@ -579,8 +587,9 @@ int mt76_npu_net_setup_tc(struct ieee802
+@@ -552,8 +560,9 @@ int mt76_npu_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  
  	switch (type) {
  	case TC_SETUP_BLOCK:

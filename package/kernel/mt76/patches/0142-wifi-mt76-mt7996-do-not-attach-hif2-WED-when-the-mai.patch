@@ -19,9 +19,11 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  mt7996/mmio.c | 3 +++
  1 file changed, 3 insertions(+)
 
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+index ee39aa8..059c3ab 100644
 --- a/mt7996/mmio.c
 +++ b/mt7996/mmio.c
-@@ -490,6 +490,9 @@
+@@ -503,6 +503,9 @@ int mt7996_mmio_wed_init(struct mt7996_dev *dev, void *pdev_ptr,
  	if (!wed_enable)
  		return 0;
  

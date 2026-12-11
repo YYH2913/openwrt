@@ -12,9 +12,11 @@ pkt_thresh = 2 while leaving MT7992/MT7990 encoding unchanged.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 6bc6824..05334d7 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -5979,6 +5979,8 @@ int mt7996_mcu_set_bssid_mapping_addr(st
+@@ -10649,6 +10649,8 @@ int mt7996_mcu_set_bssid_mapping_addr(struct mt76_dev *dev, u8 band_idx)
  
  int mt7996_mcu_set_rts_thresh(struct mt7996_phy *phy, u32 val)
  {
@@ -23,7 +25,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	struct {
  		u8 band_idx;
  		u8 _rsv[3];
-@@ -5991,10 +5993,20 @@ int mt7996_mcu_set_rts_thresh(struct mt7
+@@ -10661,10 +10663,20 @@ int mt7996_mcu_set_rts_thresh(struct mt7996_phy *phy, u32 val)
  		.band_idx = phy->mt76->band_idx,
  		.tag = cpu_to_le16(UNI_BAND_CONFIG_RTS_THRESHOLD),
  		.len = cpu_to_le16(sizeof(req) - 4),

@@ -15,59 +15,72 @@ reference until consumer cleanup completes.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-5.6-sol
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 6298b72..c1ea4d1 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1845,6 +1845,8 @@ void mt7996_cleanup_device(struct mt7996
- {
- 	int i, err;
- 
-+	mt7996_stop_recovery(dev);
-+	cancel_work_sync(&dev->init_work);
- 	cancel_work_sync(&dev->dump_work);
- 	cancel_work_sync(&dev->wed_rro.work);
- 	cancel_work_sync(&dev->reset_work);
-@@ -1858,13 +1860,27 @@ void mt7996_cleanup_device(struct mt7996
- 	mt7996_coredump_unregister(dev);
- 	mt76_unregister_device(&dev->mt76);
- 	mt76_npu_rx_queues_deinit(&dev->mt76);
--	mt7996_wed_rro_free(dev);
- 	for (i = 0; i < ARRAY_SIZE(dev->mt76.napi); i++) {
--		if (dev->mt76.napi[i].dev)
-+		if (test_bit(i, &dev->mt76.napi_registered))
- 			napi_disable(&dev->mt76.napi[i]);
- 	}
+@@ -1333,11 +1333,24 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
+ 	mt7996_dma_rx_napi_disable(dev);
  	if (test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state))
  		mt7996_mcu_exit(dev);
 +	if (dev->mt76.tx_napi_registered)
 +		napi_disable(&dev->mt76.tx_napi);
-+
 +	mt7996_irq_cleanup(dev);
 +	if (dev->mt76.tx_napi_registered) {
 +		netif_napi_del(&dev->mt76.tx_napi);
 +		dev->mt76.tx_napi_registered = false;
 +	}
-+
 +	/* Flush anything queued before IRQ/NAPI producers were stopped. */
 +	cancel_work_sync(&dev->dump_work);
 +	cancel_work_sync(&dev->wed_rro.work);
 +	cancel_work_sync(&dev->reset_work);
 +	cancel_work_sync(&dev->rc_work);
+ 	cancel_work_sync(&dev->reconf_work);
+ 	cancel_work_sync(&dev->attlm_work);
+ 	hrtimer_cancel(&dev->cntdwn_timer);
+ 	cancel_work_sync(&dev->cntdwn_work);
+ 	cancel_work_sync(&dev->rdd_resume_work);
 +	mt7996_wed_rro_free(dev);
  	mt7996_tx_token_put(dev);
  	if (dev->dma_init_started ||
  	    test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
-@@ -1875,8 +1891,6 @@ void mt7996_cleanup_device(struct mt7996
+@@ -1348,8 +1361,6 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
  	if (mt7996_has_hwrro(dev) &&
  	    !mtk_wed_device_active(&dev->mt76.mmio.wed))
  		mt7996_rro_msdu_page_map_free(dev);
 -	tasklet_disable(&dev->mt76.irq_tasklet);
--
+-	mt7996_wed_rro_free(dev);
  }
  
- void mt7996_unregister_device(struct mt7996_dev *dev)
+ static int mt7996_init_hardware(struct mt7996_dev *dev)
+@@ -1843,9 +1854,11 @@ void mt7996_set_stream_he_eht_caps(struct mt7996_phy *phy)
+ 
+ static void mt7996_set_hw_init_done(struct mt7996_dev *dev, bool done)
+ {
+-	spin_lock_bh(&dev->mt76.lock);
++	unsigned long flags;
++
++	spin_lock_irqsave(&dev->recovery_lock, flags);
+ 	dev->recovery.hw_init_done = done;
+-	spin_unlock_bh(&dev->mt76.lock);
++	spin_unlock_irqrestore(&dev->recovery_lock, flags);
+ }
+ 
+ int mt7996_register_device(struct mt7996_dev *dev)
+@@ -1935,6 +1948,8 @@ void mt7996_cleanup_device(struct mt7996_dev *dev)
+ 	int err;
+ 
+ 	mt7996_set_hw_init_done(dev, false);
++	mt7996_stop_recovery(dev);
++	cancel_work_sync(&dev->init_work);
+ 	cancel_work_sync(&dev->dump_work);
+ 	cancel_work_sync(&dev->wed_rro.work);
+ 	cancel_work_sync(&dev->reset_work);
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index bd5586f..153d8c3 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2419,6 +2419,8 @@ void mt7996_mac_reset_work(struct work_s
+@@ -2975,6 +2975,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	int i;
  
  	dev = container_of(work, struct mt7996_dev, reset_work);
@@ -76,7 +89,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	hw = mt76_hw(dev);
  
  	/* chip full reset */
-@@ -2588,6 +2590,8 @@ void mt7996_mac_dump_work(struct work_st
+@@ -3137,6 +3139,8 @@ void mt7996_mac_dump_work(struct work_struct *work)
  	u8 *buf;
  
  	dev = container_of(work, struct mt7996_dev, dump_work);
@@ -85,21 +98,23 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	mutex_lock(&dev->dump_mutex);
  
-@@ -2644,13 +2648,34 @@ skip_coredump:
+@@ -3193,15 +3197,34 @@ skip_coredump:
  	queue_work(dev->mt76.wq, &dev->reset_work);
  }
  
+-void mt7996_reset(struct mt7996_dev *dev)
 +void mt7996_stop_recovery(struct mt7996_dev *dev)
-+{
+ {
+-	spin_lock_bh(&dev->mt76.lock);
 +	unsigned long flags;
 +
 +	spin_lock_irqsave(&dev->recovery_lock, flags);
 +	WRITE_ONCE(dev->removing, true);
 +	spin_unlock_irqrestore(&dev->recovery_lock, flags);
 +}
-+
- void mt7996_reset(struct mt7996_dev *dev)
- {
+ 
++void mt7996_reset(struct mt7996_dev *dev)
++{
 +	unsigned long flags;
 +
 +	spin_lock_irqsave(&dev->recovery_lock, flags);
@@ -113,46 +128,53 @@ Assisted-by: Codex:GPT-5.6-sol
 +		goto unlock;
 +	}
  	if (!dev->recovery.hw_init_done)
--		return;
+-		goto out;
 +		goto unlock;
  
  	if (dev->recovery.hw_full_reset)
--		return;
+-		goto out;
 +		goto unlock;
  
  	/* wm/wa exception: do full recovery */
  	if (READ_ONCE(dev->recovery.state) & MT_MCU_CMD_WDT_MASK) {
-@@ -2661,7 +2686,7 @@ void mt7996_reset(struct mt7996_dev *dev
- 
- 		mt7996_irq_disable(dev, MT_INT_MCU_CMD);
+@@ -3215,7 +3238,7 @@ void mt7996_reset(struct mt7996_dev *dev)
+ 		cancel_work(&dev->reset_work);
  		queue_work(dev->mt76.wq, &dev->dump_work);
--		return;
+ 		wake_up(&dev->reset_wait);
+-		goto out;
 +		goto unlock;
  	}
  
  	if (READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA) {
-@@ -2671,6 +2696,8 @@ void mt7996_reset(struct mt7996_dev *dev
+@@ -3225,8 +3248,8 @@ void mt7996_reset(struct mt7996_dev *dev)
  
  	queue_work(dev->mt76.wq, &dev->reset_work);
  	wake_up(&dev->reset_wait);
+-out:
+-	spin_unlock_bh(&dev->mt76.lock);
 +unlock:
 +	spin_unlock_irqrestore(&dev->recovery_lock, flags);
  }
  
  void mt7996_mac_update_stats(struct mt7996_phy *phy)
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+index e85ce39..3108c88 100644
 --- a/mt7996/mmio.c
 +++ b/mt7996/mmio.c
-@@ -458,6 +458,9 @@ static int mt7996_mmio_wed_reset(struct
+@@ -461,6 +461,12 @@ static int mt7996_mmio_wed_reset(struct mtk_wed_device *wed)
+ 	rtnl_unlock();
+ 	mutex_lock(&mdev->mutex);
  
- 	ASSERT_RTNL();
- 
-+	if (READ_ONCE(dev->removing))
++	if (READ_ONCE(dev->removing)) {
++		mutex_unlock(&mdev->mutex);
++		rtnl_lock();
 +		return -ESHUTDOWN;
++	}
 +
- 	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state))
- 		return -EBUSY;
- 
-@@ -651,6 +654,7 @@ static int mt7996_mmio_init(struct mt76_
+ 	if (test_and_set_bit(MT76_STATE_WED_RESET, &mphy->state)) {
+ 		mutex_unlock(&mdev->mutex);
+ 		rtnl_lock();
+@@ -664,6 +670,7 @@ static int mt7996_mmio_init(struct mt76_dev *mdev,
  	dev = container_of(mdev, struct mt7996_dev, mt76);
  	mt76_mmio_init(&dev->mt76, mem_base);
  	spin_lock_init(&dev->reg_lock);
@@ -160,7 +182,7 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	switch (device_id) {
  	case MT7996_DEVICE_ID:
-@@ -833,6 +837,20 @@ irqreturn_t mt7996_irq_handler(int irq,
+@@ -846,6 +853,20 @@ irqreturn_t mt7996_irq_handler(int irq, void *dev_instance)
  	return IRQ_HANDLED;
  }
  
@@ -181,9 +203,11 @@ Assisted-by: Codex:GPT-5.6-sol
  struct mt7996_dev *mt7996_mmio_probe(struct device *pdev,
  				     void __iomem *mem_base, u32 device_id)
  {
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 65316fc..187259d 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -483,6 +483,9 @@ struct mt7996_dev {
+@@ -688,6 +688,9 @@ struct mt7996_dev {
  	struct mac_address radio_addrs[MT7996_MAX_RADIOS];
  
  	struct mt7996_hif *hif2;
@@ -193,7 +217,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	struct mt7996_reg_desc reg;
  	u8 q_id[MT7996_MAX_QUEUE];
  	u32 q_int_mask[MT7996_MAX_QUEUE];
-@@ -768,6 +771,8 @@ struct mt7996_dev *mt7996_mmio_probe(str
+@@ -1029,6 +1032,8 @@ struct mt7996_dev *mt7996_mmio_probe(struct device *pdev,
  void mt7996_rro_hw_init(struct mt7996_dev *dev);
  void mt7996_wfsys_reset(struct mt7996_dev *dev);
  irqreturn_t mt7996_irq_handler(int irq, void *dev_instance);
@@ -202,9 +226,11 @@ Assisted-by: Codex:GPT-5.6-sol
  u64 __mt7996_get_tsf(struct ieee80211_hw *hw, struct mt7996_vif_link *link);
  int mt7996_register_device(struct mt7996_dev *dev);
  void mt7996_cleanup_device(struct mt7996_dev *dev);
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index 39ae73d..5ba06e1 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -146,6 +146,9 @@ static int mt7996_pci_probe(struct pci_d
+@@ -146,6 +146,9 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  		return PTR_ERR(dev);
  
  	mdev = &dev->mt76;
@@ -214,7 +240,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	mt7996_wfsys_reset(dev);
  	hif2 = mt7996_pci_init_hif2(pdev);
  	dev->hif2 = hif2;
-@@ -169,6 +172,7 @@ static int mt7996_pci_probe(struct pci_d
+@@ -169,6 +172,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  			       IRQF_SHARED, KBUILD_MODNAME, dev);
  	if (ret)
  		goto free_wed_or_irq_vector;
@@ -222,7 +248,7 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	mt76_wr(dev, MT_INT_MASK_CSR, 0);
  	/* master switch of PCIe interrupt enable */
-@@ -196,6 +200,7 @@ static int mt7996_pci_probe(struct pci_d
+@@ -196,6 +200,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  				       dev);
  		if (ret)
  			goto free_hif2_wed_irq_vector;
@@ -230,7 +256,7 @@ Assisted-by: Codex:GPT-5.6-sol
  
  		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
  		/* master switch of PCIe tnterrupt enable */
-@@ -210,9 +215,8 @@ static int mt7996_pci_probe(struct pci_d
+@@ -210,9 +215,8 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  
  free_hif2_irq:
  	mt7996_cleanup_device(dev);
@@ -257,7 +283,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	mt7996_put_hif2(dev->hif2);
  	mt76_free_device(&dev->mt76);
  
-@@ -261,8 +266,9 @@ static void mt7996_pci_remove(struct pci
+@@ -261,8 +266,9 @@ static void mt7996_pci_remove(struct pci_dev *pdev)
  		return;
  
  	dev = container_of(mdev, struct mt7996_dev, mt76);

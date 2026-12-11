@@ -8,26 +8,30 @@ and link changes.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-6.2-astra
+diff --git a/mac80211.c b/mac80211.c
+index 76f34ae..4d12f8d 100644
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1628,11 +1628,35 @@ mt76_check_sta(struct mt76_dev *dev, str
+@@ -1869,11 +1869,37 @@ mt76_check_sta(struct mt76_dev *dev, struct sk_buff *skb)
  	ieee80211_sta_ps_transition(sta, ps);
  }
  
 -void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
 -		      struct napi_struct *napi)
 +static void mt76_rx_deliver(struct mt76_dev *dev, struct sk_buff *skb,
-+			    struct list_head *list)
++			    struct list_head *list, bool amsdu_more)
  {
  	struct ieee80211_sta *sta;
  	struct ieee80211_hw *hw;
 +#ifdef CONFIG_MT76_NPU
 +	const struct mt76_rx_status *status = (void *)skb->cb;
 +	struct list_head *last = list->prev;
-+	u16 foe = status->npu_foe;
++	u16 foe = status->npu_deagg ? status->npu_foe : 0;
 +#endif
 +
 +	mt76_rx_convert(dev, skb, &hw, &sta);
++	if (amsdu_more)
++		IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
 +	ieee80211_rx_list(hw, sta, skb, list);
 +#ifdef CONFIG_MT76_NPU
 +	/* Internal forwards and drops never reach this list. The accepted
@@ -48,53 +52,50 @@ Assisted-by: Codex:GPT-6.2-astra
  	struct sk_buff *skb, *tmp;
  	LIST_HEAD(list);
  
-@@ -1646,8 +1670,7 @@ void mt76_rx_complete(struct mt76_dev *d
+@@ -1896,10 +1922,7 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
  		}
  
  		skb_shinfo(skb)->frag_list = NULL;
 -		mt76_rx_convert(dev, skb, &hw, &sta);
+-		if (nskb)
+-			IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
 -		ieee80211_rx_list(hw, sta, skb, &list);
-+		mt76_rx_deliver(dev, skb, &list);
++		mt76_rx_deliver(dev, skb, &list, !!nskb);
  
  		/* subsequent amsdu frames */
  		while (nskb) {
-@@ -1655,8 +1678,7 @@ void mt76_rx_complete(struct mt76_dev *d
- 			nskb = nskb->next;
- 			skb->next = NULL;
+@@ -1911,10 +1934,7 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+ 			if (only_monitor)
+ 				status->flag |= RX_FLAG_ONLY_MONITOR;
  
 -			mt76_rx_convert(dev, skb, &hw, &sta);
+-			if (nskb)
+-				IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
 -			ieee80211_rx_list(hw, sta, skb, &list);
-+			mt76_rx_deliver(dev, skb, &list);
++			mt76_rx_deliver(dev, skb, &list, !!nskb);
  		}
  	}
  	spin_unlock(&dev->rx_lock);
+diff --git a/mt76.h b/mt76.h
+index 272e99b..6639eed 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -759,6 +759,7 @@ struct mt76_rx_status {
- 	u8 phy_idx:2;
- 	u8 aggr:1;
- 	u8 npu_deagg:1;
-+	u8 amsdu:1, first_amsdu:1, last_amsdu:1;
- 	u8 qos_ctl;
- 	u16 seqno;
- 
-@@ -778,11 +779,14 @@ struct mt76_rx_status {
- 		} eht;
+@@ -811,7 +811,13 @@ struct mt76_rx_status {
+ 		u16 wcid_idx;
  	};
  
--	u8 amsdu:1, first_amsdu:1, last_amsdu:1;
- 	u8 rate_idx;
- 	u8 nss:5, band:3;
- 	u8 chains;
- 	s8 chain_signal[IEEE80211_MAX_CHAINS];
+-	u32 reorder_time;
++	union {
++		u32 reorder_time;
 +#ifdef CONFIG_MT76_NPU
-+	/* One-based FOE slot retained until mac80211 accepts the frame. */
-+	u16 npu_foe;
++		/* One-based FOE slot retained until mac80211 accepts the frame. */
++		u16 npu_foe;
 +#endif
- };
++	};
  
- struct mt76_freq_range_power {
-@@ -1702,8 +1706,9 @@ int mt76_testmode_set_state(struct mt76_
+ 	u32 ampdu_ref;
+ 	u32 timestamp;
+@@ -1887,8 +1893,9 @@ int mt76_testmode_set_state(struct mt76_phy *phy, enum mt76_testmode_state state
  int mt76_testmode_alloc_skb(struct mt76_phy *phy, u32 len);
  
  #ifdef CONFIG_MT76_NPU
@@ -106,7 +107,7 @@ Assisted-by: Codex:GPT-6.2-astra
  int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
  			 struct sk_buff *skb, struct mt76_queue_buf *buf,
  			 void *txwi_ptr);
-@@ -1728,8 +1733,13 @@ int mt76_npu_send_txrx_addr_wait(struct
+@@ -1913,8 +1920,13 @@ int mt76_npu_send_txrx_addr_wait(struct mt76_dev *dev, int ifindex,
  				 u32 o_status_addr, u32 o_count_addr,
  				 unsigned long deadline);
  #else
@@ -122,60 +123,72 @@ Assisted-by: Codex:GPT-6.2-astra
  {
  }
  
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 826465f..5451dd6 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -666,9 +666,11 @@ mt7996_mac_fill_rx(struct mt7996_dev *de
- 		skb_set_mac_header(skb, (unsigned char *)hdr - skb->data);
- 	} else {
- 		status->flag |= RX_FLAG_8023;
+@@ -711,9 +711,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
+ 		if (rxd1 & MT_RXD1_NORMAL_GROUP_4)
+ 			status->no_flow_learn =
+ 				mt7996_mac_rx_no_flow_learn(fc, qos_ctl);
 -		mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
 -				     *info);
 -		mt76_npu_check_ppe(&dev->mt76, skb, *info);
 +		if (mt76_queue_is_npu_rx(&dev->mt76.q_rx[q]))
 +			mt76_npu_rx_info(&dev->mt76, skb, *info,
-+					 msta && msta->vif && status->wcid->sta);
++					 !status->no_flow_learn && msta &&
++					 msta->vif && status->wcid->sta);
 +		else
-+			mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb, *info);
++			mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
++					     *info);
  	}
  
  	if (rxv && !(status->flag & RX_FLAG_8023)) {
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 7f8bafe..2a71eb3 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -1601,7 +1601,7 @@ mt7996_mac_sta_add(struct mt7996_dev *de
+@@ -2299,7 +2299,7 @@ mt7996_mac_sta_add(struct mt7996_dev *dev, struct ieee80211_vif *vif,
  
  	msta->deflink_id = IEEE80211_LINK_UNSPECIFIED;
  	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
 -	msta->conn_state = CONN_STATE_DISCONNECT;
 +	WRITE_ONCE(msta->conn_state, CONN_STATE_DISCONNECT);
  	msta->peer_mld_links = 0;
+ 	msta->tx_released_links = 0;
  	msta->ba_tx_mask = 0;
- 	msta->ba_rx_mask = 0;
-@@ -1735,13 +1735,13 @@ mt7996_mac_sta_event(struct mt7996_dev *
+@@ -2805,7 +2805,7 @@ mt7996_mac_sta_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
  
  	switch (ev) {
  	case MT76_STA_EVENT_ASSOC:
 -		msta->conn_state = CONN_STATE_CONNECT;
 +		WRITE_ONCE(msta->conn_state, CONN_STATE_CONNECT);
+ 		/* a hardware restart replays the association with no
+ 		 * sta_set_4addr, and the first STA_REC_RA after the last
+ 		 * CONNECT put the links other than the setup link into power
+@@ -2821,11 +2821,11 @@ mt7996_mac_sta_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 						     &msta->neg_ttlm);
  		break;
  	case MT76_STA_EVENT_AUTHORIZE:
 -		msta->conn_state = CONN_STATE_PORT_SECURE;
 +		WRITE_ONCE(msta->conn_state, CONN_STATE_PORT_SECURE);
+ 		mt7996_sta_scs_sync(dev, sta);
  		break;
  	case MT76_STA_EVENT_DISASSOC:
 -		msta->conn_state = CONN_STATE_DISCONNECT;
 +		WRITE_ONCE(msta->conn_state, CONN_STATE_DISCONNECT);
  		msta->peer_mld_links = 0;
+ 		WRITE_ONCE(msta->neg_ttlm.valid, false);
  		mt7996_mac_sta_clear_connected(dev, msta);
- 		break;
-@@ -2040,6 +2040,7 @@ mt7996_mac_sta_change_links(struct ieee8
- 	}
- 
+@@ -3159,6 +3159,7 @@ mt7996_mac_sta_change_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  out:
+ 	mt7996_sta_scs_sync(dev, sta);
+ 	mt7996_sta_epcs_sync(dev, (struct mt7996_sta *)sta->drv_priv);
 +	mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
  	mutex_unlock(&dev->mt76.mutex);
  
  	return ret;
-@@ -2113,15 +2114,18 @@ mt7996_sta_state(struct ieee80211_hw *hw
+@@ -3245,16 +3246,19 @@ mt7996_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  		return mt7996_mac_sta_add(dev, vif, sta);
  
  	if (old_state == IEEE80211_STA_NONE &&
@@ -192,21 +205,22 @@ Assisted-by: Codex:GPT-6.2-astra
  		mutex_lock(&dev->mt76.mutex);
 -		msta->conn_state = CONN_STATE_CONNECT;
 +		WRITE_ONCE(msta->conn_state, CONN_STATE_CONNECT);
+ 		mt7996_sta_scs_sync(dev, sta);
 +		mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
  		mutex_unlock(&dev->mt76.mutex);
  
  		return 0;
-@@ -3243,6 +3247,9 @@ mt7996_flow_offload_flush(struct ieee802
- 	struct mtk_wed_device *wed;
- 	u16 wcid_idx;
+@@ -4551,6 +4555,9 @@ mt7996_flow_offload_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 	struct mtk_wed_device *rx_wed = &dev->mt76.mmio.wed;
+ 	int i, n;
  
 +	if (!match)
 +		mt76_npu_flush_sta(&dev->mt76, vif, sta->addr);
 +
- 	wed = mt7996_sta_flow_wed(dev, sta, &wcid_idx);
- 	if (!wed)
- 		return;
-@@ -3306,6 +3313,11 @@ mt7996_net_fill_forward_path(struct ieee
+ 	n = mt7996_sta_flow_wcids(dev, sta, wcid);
+ 	for (i = 0; i < n; i++) {
+ 		mtk_wed_device_flow_flush(wcid[i].wed, wcid[i].idx, fn, match);
+@@ -4617,6 +4624,11 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
  	struct mt7996_vif_link *link;
  	struct mtk_wed_device *wed;
  
@@ -218,6 +232,8 @@ Assisted-by: Codex:GPT-6.2-astra
  	link = mt7996_vif_link(dev, vif, msta->deflink_id);
  	if (!link)
  		return -EIO;
+diff --git a/npu.c b/npu.c
+index b7f1118..038eb1a 100644
 --- a/npu.c
 +++ b/npu.c
 @@ -8,6 +8,7 @@
@@ -228,8 +244,8 @@ Assisted-by: Codex:GPT-6.2-astra
  #include "mt76.h"
  #include "dma.h"
  #include "mt76_connac.h"
-@@ -204,33 +205,45 @@ static struct sk_buff *mt76_npu_dequeue(
- 	return skb;
+@@ -171,33 +172,45 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 	return 0;
  }
  
 -void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
@@ -274,14 +290,14 @@ Assisted-by: Codex:GPT-6.2-astra
 +{
 +	struct wireless_dev *wdev = skb->dev->ieee80211_ptr;
 +	struct airoha_ppe_dev *ppe_dev;
++
++	if (!wdev || wdev->netdev != skb->dev ||
++	    (wdev->iftype != NL80211_IFTYPE_AP && wdev->iftype != NL80211_IFTYPE_AP_VLAN))
++		return;
  
 -	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
 -	if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
 -		skb_set_mac_header(skb, 0);
-+	if (!wdev || wdev->netdev != skb->dev ||
-+	    (wdev->iftype != NL80211_IFTYPE_AP && wdev->iftype != NL80211_IFTYPE_AP_VLAN))
-+		return;
-+
 +	rcu_read_lock();
 +	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
 +	if (ppe_dev && mt76_npu_device_active(dev))

@@ -14,9 +14,11 @@ or overflows its nibble.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 1c04515..48fc5c0 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2420,17 +2420,21 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211
+@@ -3949,17 +3949,21 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
  		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;
  
  		bf->nrow_gt_bw80 = min_t(u8, snd_dim, sts);
@@ -46,7 +48,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_320MHZ_MASK, ve->phy_cap_info[2]) +
  			  (EHT_PHY(CAP3_SOUNDING_DIM_320MHZ_MASK,
-@@ -2439,10 +2443,12 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211
+@@ -3968,10 +3972,12 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
  		nss_mcs = u8_get_bits(eht_nss->bw._320.rx_tx_mcs9_max_nss,
  				      IEEE80211_EHT_MCS_NSS_RX);
  		nss_mcs = nss_mcs ? nss_mcs - 1 : 0;

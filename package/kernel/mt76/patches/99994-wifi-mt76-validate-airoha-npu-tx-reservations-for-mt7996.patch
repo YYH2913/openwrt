@@ -15,6 +15,8 @@ running without NPU offload.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/npu.c b/npu.c
+index 038eb1a..b75b41e 100644
 --- a/npu.c
 +++ b/npu.c
 @@ -5,6 +5,8 @@
@@ -35,7 +37,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
  {
-@@ -702,6 +706,29 @@ unlock:
+@@ -675,6 +679,29 @@ unlock:
  }
  EXPORT_SYMBOL_GPL(mt76_npu_disable_irqs);
  
@@ -65,7 +67,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type)
  {
  	struct airoha_ppe_dev *ppe_dev;
-@@ -733,6 +760,21 @@ int mt76_npu_init(struct mt76_dev *dev,
+@@ -706,6 +733,21 @@ int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type)
  		goto error_npu_put;
  	}
  

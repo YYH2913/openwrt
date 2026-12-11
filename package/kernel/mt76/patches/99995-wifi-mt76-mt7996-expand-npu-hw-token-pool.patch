@@ -23,9 +23,11 @@ configurations retain their existing token layouts.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index ba42d4d..36d7f63 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -94,6 +94,10 @@
+@@ -106,6 +106,10 @@
  #define MT7996_EXT_EEPROM_BLOCK_SIZE	1024
  #define MT7996_TOKEN_SIZE		16384
  #define MT7996_HW_TOKEN_SIZE		8192
@@ -36,6 +38,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  #define MT7996_CFEND_RATE_DEFAULT	0x49	/* OFDM 24M */
  #define MT7996_CFEND_RATE_11B		0x03	/* 11B LP, 11M */
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index d229a2c..c55a6d7 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
 @@ -5,6 +5,8 @@
@@ -47,7 +51,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  #include <linux/soc/airoha/airoha_offload.h>
  
  #include "mt7996.h"
-@@ -201,10 +203,28 @@ static int mt7996_npu_txrx_offload_init(
+@@ -199,10 +201,28 @@ static int mt7996_npu_txrx_offload_init(struct mt7996_dev *dev,
  	return 0;
  }
  
@@ -77,7 +81,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	int err;
  
  	err = mt76_npu_get_msg(npu, 0, WLAN_FUNC_GET_WAIT_NPU_VERSION,
-@@ -233,13 +253,22 @@ static int mt7996_npu_offload_init(struc
+@@ -231,13 +251,22 @@ static int mt7996_npu_offload_init(struct mt7996_dev *dev,
  	if (err)
  		return err;
  

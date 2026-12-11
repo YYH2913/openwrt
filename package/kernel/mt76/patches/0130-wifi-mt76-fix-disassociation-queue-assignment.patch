@@ -19,13 +19,17 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  tx.c | 1 +
  1 file changed, 1 insertion(+)
 
+diff --git a/tx.c b/tx.c
+index 53a955e..024550a 100644
 --- a/tx.c
 +++ b/tx.c
-@@ -721,6 +721,7 @@ mt76_txq_schedule_pending_wcid(struct mt
- 		    (!(wcid->tx_info & MT_WCID_TX_INFO_SET) ||
- 		     !ieee80211_is_bufferable_mmpdu(skb) ||
- 		     ieee80211_is_deauth(hdr->frame_control) ||
-+		     ieee80211_is_disassoc(hdr->frame_control) ||
- 		     head == &wcid->tx_offchannel))
- 			qid = MT_TXQ_PSD;
+@@ -809,7 +809,8 @@ mt76_txq_schedule_pending_wcid(struct mt76_phy *phy, struct mt76_wcid *wcid,
+ 				qid = MT_TXQ_PSD;
+ 			else if (mt76_tx_disconnect_bufferable(dev, wcid, skb))
+ 				qid = mt76_tx_disconnect_qid(wcid, skb);
+-			else if (ieee80211_is_deauth(hdr->frame_control))
++			else if (ieee80211_is_deauth(hdr->frame_control) ||
++				 ieee80211_is_disassoc(hdr->frame_control))
+ 				qid = MT_TXQ_PSD;
+ 		}
  

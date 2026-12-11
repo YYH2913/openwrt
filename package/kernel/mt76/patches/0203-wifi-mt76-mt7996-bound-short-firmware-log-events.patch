@@ -13,9 +13,11 @@ Keep clamping oversized advertised lengths to the actual skb data.
 
 Fixes: 56c8b4a4b407 ("wifi: mt76: mt7996: validate firmware event lengths before parsing")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 288e60f..012c082 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
-@@ -1143,7 +1143,7 @@
+@@ -1424,7 +1424,7 @@ void mt7996_debugfs_rx_fw_monitor(struct mt7996_dev *dev, const void *data, int
  
  bool mt7996_debugfs_rx_log(struct mt7996_dev *dev, const void *data, int len)
  {
@@ -24,9 +26,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		return false;
  
  	if (dev->relay_fwlog)
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index c18d4b8..ae19a77 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -830,7 +830,7 @@
+@@ -966,7 +966,7 @@ mt7996_mcu_rx_log_message(struct mt7996_dev *dev, struct sk_buff *skb)
  		goto out;
  	}
  

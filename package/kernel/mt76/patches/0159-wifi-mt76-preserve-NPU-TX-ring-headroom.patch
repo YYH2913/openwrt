@@ -24,10 +24,10 @@ Assisted-by: Codex:GPT-5.6-sol
  3 files changed, 21 insertions(+)
 
 diff --git a/dma.c b/dma.c
-index d934b30..29ea67b 100644
+index 913b6b8..6be8811 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -662,6 +662,9 @@ mt76_dma_tx_queue_skb(struct mt76_phy *phy, struct mt76_queue *q,
+@@ -687,6 +687,9 @@ mt76_dma_tx_queue_skb(struct mt76_phy *phy, struct mt76_queue *q,
  	if (test_bit(MT76_RESET, &phy->state))
  		goto free_skb;
  
@@ -38,10 +38,10 @@ index d934b30..29ea67b 100644
  	if (mt76_npu_device_active(dev) && skb_linearize(skb))
  		goto free_skb;
 diff --git a/mt76.h b/mt76.h
-index 89980b8..3f8c9cc 100644
+index d543350..f570aa8 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -1674,6 +1674,7 @@ void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
+@@ -1885,6 +1885,7 @@ void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
  int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
  			 struct sk_buff *skb, struct mt76_queue_buf *buf,
  			 void *txwi_ptr);
@@ -49,7 +49,7 @@ index 89980b8..3f8c9cc 100644
  int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q);
  void mt76_npu_rx_queues_deinit(struct mt76_dev *dev);
  int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q);
-@@ -1704,6 +1705,11 @@ static inline int mt76_npu_dma_add_buf(struct mt76_phy *phy,
+@@ -1915,6 +1916,11 @@ static inline int mt76_npu_dma_add_buf(struct mt76_phy *phy,
  	return -EOPNOTSUPP;
  }
  
@@ -62,7 +62,7 @@ index 89980b8..3f8c9cc 100644
  					 struct mt76_queue *q)
  {
 diff --git a/npu.c b/npu.c
-index f49ef9c..374b1ed 100644
+index 8b524f3..6a2c9a1 100644
 --- a/npu.c
 +++ b/npu.c
 @@ -13,6 +13,7 @@
@@ -73,8 +73,8 @@ index f49ef9c..374b1ed 100644
  
  int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
  {
-@@ -227,6 +228,17 @@ out:
- 	return IRQ_HANDLED;
+@@ -224,6 +225,17 @@ out:
+ 	return ret;
  }
  
 +bool mt76_npu_tx_queue_available(struct mt76_queue *q)
@@ -91,6 +91,3 @@ index f49ef9c..374b1ed 100644
  int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
  			 struct sk_buff *skb, struct mt76_queue_buf *buf,
  			 void *txwi_ptr)
--- 
-2.43.0
-

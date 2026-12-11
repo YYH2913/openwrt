@@ -21,9 +21,11 @@ mt7996_init_debugfs() and mt7996_coredump_register() succeed.
 Fixes: e446b94c19a7 ("wifi: mt76: mt7996: add coredump support")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/coredump.c b/mt7996/coredump.c
+index ded67f9..92a1711 100644
 --- a/mt7996/coredump.c
 +++ b/mt7996/coredump.c
-@@ -152,14 +152,15 @@ static struct mt7996_coredump *mt7996_co
+@@ -160,14 +160,15 @@ static struct mt7996_coredump *mt7996_coredump_build(struct mt7996_dev *dev)
  	struct mt7996_crash_data *crash_data = dev->coredump.crash_data;
  	struct mt7996_coredump *dump;
  	struct mt7996_coredump_mem *dump_mem;
@@ -42,7 +44,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	sofar += hdr_len;
  
-@@ -190,11 +191,10 @@ static struct mt7996_coredump *mt7996_co
+@@ -198,11 +199,10 @@ static struct mt7996_coredump *mt7996_coredump_build(struct mt7996_dev *dev)
  	mt7996_coredump_fw_stack(dev, dump, exception);
  
  	/* gather memory content */
@@ -57,7 +59,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  
  	mutex_unlock(&dev->dump_mutex);
-@@ -238,22 +238,20 @@ int mt7996_coredump_register(struct mt79
+@@ -233,22 +233,20 @@ int mt7996_coredump_register(struct mt7996_dev *dev)
  	if (!crash_data)
  		return -ENOMEM;
  
@@ -90,31 +92,28 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	return 0;
  }
  
+diff --git a/mt7996/init.c b/mt7996/init.c
+index c9e9079..9864720 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -2151,12 +2151,6 @@ int mt7996_register_device(struct mt7996
+@@ -2241,10 +2241,6 @@ int mt7996_register_device(struct mt7996_dev *dev)
  	mt7996_for_each_phy(dev, phy)
  		mt7996_thermal_init(phy);
  
 -	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
 -
--	spin_lock_irqsave(&dev->recovery_lock, flags);
--	dev->recovery.hw_init_done = true;
--	spin_unlock_irqrestore(&dev->recovery_lock, flags);
+-	mt7996_set_hw_init_done(dev, true);
 -
  	ret = mt7996_init_debugfs(dev);
  	if (ret)
- 		goto error;
-@@ -2165,6 +2159,12 @@ int mt7996_register_device(struct mt7996
+ 		goto unregister;
+@@ -2253,6 +2249,9 @@ int mt7996_register_device(struct mt7996_dev *dev)
  	if (ret)
- 		goto error;
+ 		goto unregister;
  
-+	spin_lock_irqsave(&dev->recovery_lock, flags);
-+	dev->recovery.hw_init_done = true;
-+	spin_unlock_irqrestore(&dev->recovery_lock, flags);
-+
++	mt7996_set_hw_init_done(dev, true);
 +	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
 +
  	return 0;
  
- error:
+ unregister:

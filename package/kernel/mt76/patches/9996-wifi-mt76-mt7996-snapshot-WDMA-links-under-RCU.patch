@@ -12,149 +12,29 @@ storage. Full reset drains its batch after the atomic station iterator.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-6.2-astra
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 2a71eb3..055c365 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -1299,7 +1299,7 @@ mt7996_sta_deflink_set(struct ieee80211_
+@@ -1756,7 +1756,7 @@ mt7996_sta_deflink_set(struct ieee80211_sta *sta, unsigned int link_id,
  {
  	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
  
 -	msta->deflink_id = link_id;
 +	WRITE_ONCE(msta->deflink_id, link_id);
- 	mt7996_sta_init_txq_wcid(sta, idx);
- }
- 
-@@ -1337,7 +1337,7 @@ mt7996_sta_deflink_release(struct mt7996
+ 	if (msta->seclink_id == IEEE80211_LINK_UNSPECIFIED)
+ 		msta->seclink_id = link_id;
+ 	mt76_sta_txq_wcid_set(sta, idx);
+@@ -1816,7 +1816,7 @@ mt7996_sta_deflink_release(struct mt7996_dev *dev, struct ieee80211_sta *sta,
  	if (msta->deflink_id != link_id)
  		return;
  
 -	msta->deflink_id = IEEE80211_LINK_UNSPECIFIED;
 +	WRITE_ONCE(msta->deflink_id, IEEE80211_LINK_UNSPECIFIED);
- 	if (msta->seclink_id == link_id)
- 		return;
  
-@@ -1403,11 +1403,7 @@ mt7996_mac_sta_init_link(struct mt7996_d
- 		msta_link = &msta->deflink;
- 	}
- 
--	if (msta->deflink_id == IEEE80211_LINK_UNSPECIFIED)
--		mt7996_sta_deflink_set(sta, link_id, idx);
--
- 	INIT_LIST_HEAD(&msta_link->rc_list);
--	INIT_LIST_HEAD(&msta_link->wcid.poll_list);
- 	msta_link->sta = msta;
- 	msta_link->connected = false;
- 	msta_link->wcid.tx_info = 0;
-@@ -1425,28 +1421,21 @@ mt7996_mac_sta_init_link(struct mt7996_d
- 	ewma_avg_signal_init(&msta_link->avg_ack_signal);
- 	ewma_signal_init(&msta_link->wcid.rssi);
- 
--	rcu_assign_pointer(msta->link[link_id], msta_link);
--	msta->seclink_id = mt7996_sta_seclink_get(dev, msta);
--
-+	mt76_wcid_init(&msta_link->wcid, phy->mt76->band_idx);
- 	mt7996_mac_wtbl_update(dev, idx, MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
- 
-+	rcu_assign_pointer(msta->link[link_id], msta_link);
- 	rcu_assign_pointer(dev->mt76.wcid[idx], &msta_link->wcid);
--	mt76_wcid_init(&msta_link->wcid, phy->mt76->band_idx);
-+	if (msta->deflink_id == IEEE80211_LINK_UNSPECIFIED)
-+		mt7996_sta_deflink_set(sta, link_id, idx);
-+	msta->seclink_id = mt7996_sta_seclink_get(dev, msta);
- 
- 	return 0;
- }
- 
--void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
--				struct ieee80211_sta *sta,
--				unsigned int link_id, bool flush)
-+static void mt7996_mac_sta_cleanup_link(struct mt7996_dev *dev,
-+				       struct mt7996_sta_link *msta_link)
- {
--	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
--	struct mt7996_sta_link *msta_link;
--
--	msta_link = mt76_dereference(msta->link[link_id], &dev->mt76);
--	if (!msta_link)
--		return;
--
- 	spin_lock_bh(&dev->mt76.sta_poll_lock);
- 	if (!list_empty(&msta_link->wcid.poll_list))
- 		list_del_init(&msta_link->wcid.poll_list);
-@@ -1455,6 +1444,37 @@ void mt7996_mac_sta_remove_link(struct m
- 	spin_unlock_bh(&dev->mt76.sta_poll_lock);
- 
- 	mt76_wcid_cleanup(&dev->mt76, &msta_link->wcid);
-+}
-+
-+/* The device mutex pins detached links and excludes WCID allocation. */
-+void mt7996_mac_sta_free_links(struct mt7996_dev *dev, struct list_head *retired)
-+{
-+	struct mt7996_sta_link *link, *tmp;
-+
-+	lockdep_assert_held(&dev->mt76.mutex);
-+	if (list_empty(retired))
-+		return;
-+
-+	synchronize_rcu();
-+	list_for_each_entry_safe(link, tmp, retired, retired) {
-+		list_del(&link->retired);
-+		mt7996_mac_sta_cleanup_link(dev, link);
-+		mt76_wcid_mask_clear(dev->mt76.wcid_mask, link->wcid.idx);
-+		if (link != &link->sta->deflink)
-+			kfree(link);
-+	}
-+}
-+
-+void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
-+				struct ieee80211_sta *sta,
-+				unsigned int link_id, struct list_head *retired)
-+{
-+	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
-+	struct mt7996_sta_link *msta_link;
-+
-+	msta_link = mt76_dereference(msta->link[link_id], &dev->mt76);
-+	if (!msta_link)
-+		return;
- 
- 	if (msta_link->wcid.link_valid) {
- 		mt7996_mac_wtbl_update(dev, msta_link->wcid.idx,
-@@ -1465,7 +1485,7 @@ void mt7996_mac_sta_remove_link(struct m
- 		msta->seclink_id = mt7996_sta_seclink_get(dev, msta);
- 	}
- 
--	if (flush) {
-+	if (retired) {
- 		struct mt7996_phy *phy =
- 			__mt7996_phy(dev, msta_link->wcid.phy_idx);
- 
-@@ -1474,9 +1494,9 @@ void mt7996_mac_sta_remove_link(struct m
- 
- 		rcu_assign_pointer(msta->link[link_id], NULL);
- 		rcu_assign_pointer(dev->mt76.wcid[msta_link->wcid.idx], NULL);
--		mt76_wcid_mask_clear(dev->mt76.wcid_mask, msta_link->wcid.idx);
--		if (msta_link != &msta->deflink)
--			kfree_rcu(msta_link, rcu_head);
-+		list_add_tail(&msta_link->retired, retired);
-+	} else {
-+		mt7996_mac_sta_cleanup_link(dev, msta_link);
- 	}
- }
- 
-@@ -1516,9 +1536,12 @@ mt7996_mac_sta_remove_links(struct mt799
- 			    bool flush)
- {
- 	unsigned int link_id;
-+	LIST_HEAD(retired);
- 
- 	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS)
--		mt7996_mac_sta_remove_link(dev, sta, link_id, flush);
-+		mt7996_mac_sta_remove_link(dev, sta, link_id, flush ? &retired : NULL);
-+
-+	mt7996_mac_sta_free_links(dev, &retired);
- }
- 
- static int
-@@ -1599,7 +1622,7 @@ mt7996_mac_sta_add(struct mt7996_dev *de
+ 	/* the TX stop of a link removal leaves the secondary link equal to
+ 	 * the default link while other links are still valid
+@@ -2297,7 +2297,7 @@ mt7996_mac_sta_add(struct mt7996_dev *dev, struct ieee80211_vif *vif,
  
  	mutex_lock(&dev->mt76.mutex);
  
@@ -163,30 +43,17 @@ Assisted-by: Codex:GPT-6.2-astra
  	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
  	WRITE_ONCE(msta->conn_state, CONN_STATE_DISCONNECT);
  	msta->peer_mld_links = 0;
-@@ -2051,11 +2074,10 @@ mt7996_mac_sta_remove(struct mt7996_dev
- 		      struct ieee80211_sta *sta)
+@@ -4619,23 +4619,27 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
+ 			     struct net_device_path *path)
  {
  	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
--	int i;
- 
- 	mutex_lock(&dev->mt76.mutex);
--	for (i = 0; i < ARRAY_SIZE(msta->link); i++)
--		mt7996_mac_sta_remove_link(dev, sta, i, true);
-+	mt7996_mac_sta_remove_links(dev, vif, sta, GENMASK(ARRAY_SIZE(msta->link) - 1, 0),
-+				    true);
- 	mutex_unlock(&dev->mt76.mutex);
- }
- 
-@@ -3304,21 +3326,26 @@ mt7996_net_fill_forward_path(struct ieee
- 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
++	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
  	struct mt7996_dev *dev = mt7996_hw_dev(hw);
  	struct mt7996_sta_link *msta_link;
-+	struct mt7996_vif *mvif = (struct mt7996_vif *)vif->drv_priv;
  	struct mt7996_vif_link *link;
  	struct mtk_wed_device *wed;
 +	u8 link_id = READ_ONCE(msta->deflink_id);
  
-+	lockdep_assert_in_rcu_read_lock();
  	if (mt76_npu_device_active(&dev->mt76) &&
  	    (READ_ONCE(msta->conn_state) != CONN_STATE_PORT_SECURE ||
  	     !ether_addr_equal(ctx->daddr, sta->addr)))
@@ -207,72 +74,5 @@ Assisted-by: Codex:GPT-6.2-astra
 +			return -EIO;
 +	}
  
- 	if (!msta_link->wcid.sta || msta_link->wcid.idx > MT7996_WTBL_STA)
- 		return -EIO;
---- a/mt7996/mac.c
-+++ b/mt7996/mac.c
-@@ -2497,15 +2497,20 @@ out:
- 	return ret;
- }
- 
-+struct mt7996_reset_stations {
-+	struct mt7996_dev *dev;
-+	struct list_head retired;
-+};
-+
- static void
- mt7996_mac_reset_sta_iter(void *data, struct ieee80211_sta *sta)
- {
- 	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
--	struct mt7996_dev *dev = data;
-+	struct mt7996_reset_stations *reset = data;
- 	int i;
- 
- 	for (i = 0; i < ARRAY_SIZE(msta->link); i++)
--		mt7996_mac_sta_remove_link(dev, sta, i, true);
-+		mt7996_mac_sta_remove_link(reset->dev, sta, i, &reset->retired);
- }
- 
- static void
-@@ -2533,6 +2538,10 @@ mt7996_mac_reset_vif_iter(void *data, u8
- static int
- mt7996_mac_full_reset(struct mt7996_dev *dev)
- {
-+	struct mt7996_reset_stations reset = {
-+		.dev = dev,
-+		.retired = LIST_HEAD_INIT(reset.retired),
-+	};
- 	struct ieee80211_hw *hw = mt76_hw(dev);
- 	struct mt7996_phy *phy;
- 	unsigned long flags;
-@@ -2581,7 +2590,8 @@ mt7996_mac_full_reset(struct mt7996_dev
- 	dev->mld_idx_mask = 0;
- 	dev->mld_remap_idx_mask = 0;
- 
--	ieee80211_iterate_stations_atomic(hw, mt7996_mac_reset_sta_iter, dev);
-+	ieee80211_iterate_stations_atomic(hw, mt7996_mac_reset_sta_iter, &reset);
-+	mt7996_mac_sta_free_links(dev, &reset.retired);
- 	mt76_reset_device(&dev->mt76);
- 	ieee80211_iterate_active_interfaces_atomic(hw,
- 						   IEEE80211_IFACE_SKIP_SDATA_NOT_IN_DRIVER,
---- a/mt7996/mt7996.h
-+++ b/mt7996/mt7996.h
-@@ -307,7 +307,7 @@ struct mt7996_sta_link {
- 		struct mt7996_twt_flow flow[MT7996_MAX_STA_TWT_AGRT];
- 	} twt;
- 
--	struct rcu_head rcu_head;
-+	struct list_head retired;
- };
- 
- struct mt7996_sta_ba {
-@@ -1032,7 +1032,8 @@ void mt7996_mac_twt_teardown_flow(struct
- 				  u8 flowid);
- void mt7996_mac_sta_remove_link(struct mt7996_dev *dev,
- 				struct ieee80211_sta *sta,
--				unsigned int link_id, bool flush);
-+				unsigned int link_id, struct list_head *retired);
-+void mt7996_mac_sta_free_links(struct mt7996_dev *dev, struct list_head *retired);
- u16 mt7996_mac_sta_links(struct mt7996_dev *dev, struct ieee80211_vif *vif,
- 			 struct ieee80211_sta *sta);
- void mt7996_mac_add_twt_setup(struct ieee80211_hw *hw,
+ 	if (!msta_link->wcid.sta ||
+ 	    msta_link->wcid.idx >= mt7996_wtbl_sta_limit(dev))

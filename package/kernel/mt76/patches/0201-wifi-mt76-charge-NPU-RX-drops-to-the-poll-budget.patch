@@ -12,9 +12,11 @@ no progress still stops the poll, including partial hardware completions.
 Keep the existing zero-budget page-pool guard.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/npu.c b/npu.c
+index 9850df7..450b5b7 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -220,6 +220,7 @@
+@@ -185,6 +185,7 @@ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
  {
  	struct mt76_dev *dev = mt76_priv(napi->dev);
  	enum mt76_rxq_id qid = napi - dev->napi;
@@ -22,35 +24,27 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	struct airoha_npu *npu;
  	int done = 0;
  
-@@ -234,18 +235,27 @@
+@@ -198,11 +199,21 @@ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
+ 		goto out;
  
  	while (done < budget) {
- 		struct sk_buff *skb;
-+		int queued = q->queued;
- 		u32 info = 0;
- 
--		skb = mt76_npu_dequeue(dev, &dev->q_rx[qid], &info);
--		if (!skb)
--			break;
-+		skb = mt76_npu_dequeue(dev, q, &info);
-+		if (!skb) {
-+			if (q->queued == queued)
-+				break;
+-		if (mt76_npu_rx_process_entry(napi))
++		int err = mt76_npu_rx_process_entry(napi);
 +
-+			/* A dropped packet consumed descriptors. Keep polling the
++		if (err == -EINVAL) {
++			/* A dropped packet consumed a descriptor. Keep polling the
 +			 * completed packets behind it, but account for the work.
 +			 */
 +			done++;
 +			continue;
 +		}
- 
- 		dev->drv->rx_skb(dev, qid, skb, &info);
- 		mt76_rx_poll_complete(dev, qid, napi);
++		if (err)
+ 			break;
  		done++;
  	}
- 
 -	mt76_npu_fill_rx_queue(dev, &dev->q_rx[qid]);
++
 +	mt76_npu_fill_rx_queue(dev, q);
  out:
- 	if (done < budget && napi_complete(napi))
- 		dev->drv->rx_poll_complete(dev, qid);
+ 	if (done < budget && napi_complete(napi) && npu &&
+ 	    READ_ONCE(q->npu_irq_registered))

@@ -16,9 +16,11 @@ mt7996_mcu_rx_event().
 Fixes: 98686cd21624 ("wifi: mt76: mt7996: add driver for MediaTek Wi-Fi 7 (802.11be) devices")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 61c189c..2da7b1b 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -1705,7 +1705,8 @@ void mt7996_queue_rx_skb(struct mt76_dev
+@@ -2013,7 +2013,8 @@ void mt7996_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
  		dev_kfree_skb(skb);
  		break;
  	case PKT_TYPE_RX_FW_MONITOR:
@@ -28,9 +30,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		dev_kfree_skb(skb);
  		break;
  	case PKT_TYPE_NORMAL:
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 05334d7..b7cf1fb 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -1308,13 +1308,16 @@ mt7996_mcu_uni_rx_unsolicited_event(stru
+@@ -2537,13 +2537,16 @@ mt7996_mcu_uni_rx_unsolicited_event(struct mt7996_dev *dev, struct sk_buff *skb)
  
  void mt7996_mcu_rx_event(struct mt7996_dev *dev, struct sk_buff *skb)
  {
@@ -46,6 +50,6 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
 +	rxd = (struct mt7996_mcu_rxd *)skb->data;
 +
- 	if (rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) {
- 		mt7996_mcu_uni_rx_unsolicited_event(dev, skb);
- 		return;
+ 	/* the answer to an EPCS command carries the unsolicited mark */
+ 	if ((rxd->option & MCU_UNI_CMD_UNSOLICITED_EVENT) &&
+ 	    !(rxd->eid == MCU_UNI_EVENT_EPCS && rxd->seq)) {

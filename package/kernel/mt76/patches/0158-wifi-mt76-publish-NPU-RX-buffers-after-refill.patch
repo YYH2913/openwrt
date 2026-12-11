@@ -26,7 +26,7 @@ Assisted-by: Codex:GPT-5.6-sol
  1 file changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/npu.c b/npu.c
-index c031ef4..f49ef9c 100644
+index 4be38ac..8b524f3 100644
 --- a/npu.c
 +++ b/npu.c
 @@ -18,7 +18,7 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
@@ -50,14 +50,12 @@ index c031ef4..f49ef9c 100644
  	return nframes;
  }
  
-@@ -125,7 +130,6 @@ static struct sk_buff *mt76_npu_dequeue(struct mt76_dev *dev,
- 	}
- 	q->tail = index;
- 	q->queued -= i;
--	Q_WRITE(q, dma_idx, q->tail);
+@@ -128,8 +133,6 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 	q->rx_head = NULL;
+ 	q->pending = 0;
  
- 	return skb;
+-	Q_WRITE(q, dma_idx, q->tail);
+-
+ 	return 0;
  }
--- 
-2.43.0
-
+ 

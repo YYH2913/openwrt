@@ -15,9 +15,11 @@ inclusive NPU range prints against zero sizes.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 44ecd81..288e60f 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
-@@ -995,29 +995,39 @@ static int mt7996_token_info_read(struct
+@@ -1256,29 +1256,39 @@ static int mt7996_token_info_read(struct seq_file *s, void *data)
  	struct mt7996_dev *dev = dev_get_drvdata(s->private);
  	struct mt76_dev *mdev = &dev->mt76;
  	bool npu_active = mt76_npu_device_active(mdev);
@@ -67,9 +69,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  
  	seq_printf(s, "\n=== NPU Queues ===\n");
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 3fb9f39..3c65c3a 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
-@@ -234,7 +234,9 @@ static int mt7996_npu_offload_init(struc
+@@ -234,7 +234,9 @@ static int mt7996_npu_offload_init(struct mt7996_dev *dev,
  	if (err)
  		return err;
  

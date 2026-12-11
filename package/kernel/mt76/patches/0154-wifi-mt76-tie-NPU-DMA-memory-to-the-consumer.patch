@@ -22,10 +22,10 @@ Assisted-by: Codex:GPT-5.6-sol
  3 files changed, 63 insertions(+), 10 deletions(-)
 
 diff --git a/dma.c b/dma.c
-index e05eddb..d934b30 100644
+index 5d7d01a..913b6b8 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -802,6 +802,57 @@ int mt76_dma_rx_fill(struct mt76_dev *dev, struct mt76_queue *q,
+@@ -827,6 +827,57 @@ int mt76_dma_rx_fill(struct mt76_dev *dev, struct mt76_queue *q,
  	return frames;
  }
  
@@ -83,7 +83,7 @@ index e05eddb..d934b30 100644
  static int
  mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
  		     int idx, int n_desc, int bufsize,
-@@ -827,8 +878,8 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
+@@ -852,8 +903,8 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
  	else
  		size = sizeof(struct mt76_desc);
  
@@ -95,10 +95,10 @@ index e05eddb..d934b30 100644
  		return -ENOMEM;
  
 diff --git a/mt76.h b/mt76.h
-index f49e5fc..fcfe494 100644
+index 4372f03..9ac8f83 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -1330,6 +1330,8 @@ int mt76_register_device(struct mt76_dev *dev, bool vht,
+@@ -1436,6 +1436,8 @@ int mt76_register_device(struct mt76_dev *dev, bool vht,
  			 struct ieee80211_rate *rates, int n_rates);
  void mt76_unregister_device(struct mt76_dev *dev);
  void mt76_free_device(struct mt76_dev *dev);
@@ -108,10 +108,10 @@ index f49e5fc..fcfe494 100644
  void mt76_unregister_phy(struct mt76_phy *phy);
  
 diff --git a/mt7996/npu.c b/mt7996/npu.c
-index d51b723..6ceb136 100644
+index 588ac3e..9a8018c 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
-@@ -596,18 +596,18 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
+@@ -598,18 +598,18 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
  						 : MT7996_NPU_RX_RING_SIZE / 2
  						 : MT7996_TX_RING_SIZE;
  
@@ -138,6 +138,3 @@ index d51b723..6ceb136 100644
  			return -ENOMEM;
  	}
  
--- 
-2.43.0
-

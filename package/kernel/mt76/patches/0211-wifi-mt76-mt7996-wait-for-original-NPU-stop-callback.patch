@@ -16,9 +16,11 @@ Requires the matching Airoha provider wait API and kernel. Hardware
 acceleration, queue capacity and rate policy are unchanged.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 00f39bb..3a37a9a 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2188,22 +2188,13 @@ void mt7996_tx_token_put(struct mt7996_d
+@@ -2551,12 +2551,14 @@ mt7996_wed_stop(struct mt7996_dev *dev)
  }
  
  static int
@@ -29,21 +31,12 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	struct mt7996_phy *phy;
  	int i, ret;
  
--	if (dev->hif2) {
--		mt76_wr(dev, MT_INT1_MASK_CSR, 0x0);
--		mt76_wr(dev, MT_INT1_SOURCE_CSR, ~0);
--	}
--
--	if (dev_is_pci(mdev->dev)) {
--		mt76_wr(dev, MT_PCIE_MAC_INT_ENABLE, 0x0);
--		if (dev->hif2)
--			mt76_wr(dev, MT_PCIE1_MAC_INT_ENABLE, 0x0);
--	}
 +	*stop_failed = false;
++
+ 	mt7996_wed_stop(dev);
  
- 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
- 	mt7996_for_each_phy(dev, phy)
-@@ -2216,8 +2207,25 @@ mt7996_mac_restart(struct mt7996_dev *de
+ 	if (dev->hif2) {
+@@ -2581,8 +2583,25 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  
  	/* disable all tx/rx napi */
  	mt76_worker_disable(&dev->mt76.tx_worker);
@@ -70,7 +63,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt76_for_each_q_rx(mdev, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
-@@ -2228,16 +2236,12 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2593,16 +2612,12 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
@@ -87,7 +80,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt76_for_each_q_rx(mdev, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
-@@ -2247,9 +2251,6 @@ enable_rx:
+@@ -2612,9 +2627,6 @@ enable_rx:
  			napi_enable(&dev->mt76.napi[i]);
  		}
  	}
@@ -97,7 +90,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
  	clear_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
  
-@@ -2398,6 +2399,7 @@ mt7996_mac_full_reset(struct mt7996_dev
+@@ -2885,6 +2897,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  	struct mt7996_phy *phy;
  	LIST_HEAD(list);
  	int i, ret = -ETIMEDOUT;
@@ -105,9 +98,9 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	dev->recovery.hw_full_reset = true;
  
-@@ -2414,13 +2416,17 @@ mt7996_mac_full_reset(struct mt7996_dev
- 
+@@ -2906,13 +2919,17 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  	mutex_lock(&dev->mt76.mutex);
+ 	mt76_put_kept_links(&dev->mt76);
  	for (i = 0; i < 10; i++) {
 -		ret = mt7996_mac_restart(dev);
 -		if (!ret)
@@ -125,6 +118,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		mutex_unlock(&dev->mt76.mutex);
  		return ret;
  	}
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 3b180c6..961362f 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
 @@ -4,6 +4,7 @@
@@ -135,7 +130,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  #include <linux/soc/airoha/airoha_offload.h>
  
  #include "mt7996.h"
-@@ -646,19 +647,23 @@ int mt7996_npu_hw_init(struct mt7996_dev
+@@ -648,19 +649,23 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
  static int mt7996_npu_hw_stop_once(struct mt7996_dev *dev,
  				   struct airoha_npu *npu)
  {
@@ -164,7 +159,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		if (err) {
  			dev_warn(dev->mt76.dev,
  				 "NPU drain status request failed: %d\n", err);
-@@ -675,19 +680,18 @@ static int mt7996_npu_hw_stop_once(struc
+@@ -677,19 +682,18 @@ static int mt7996_npu_hw_stop_once(struct mt7996_dev *dev,
  		return -ETIMEDOUT;
  	}
  
@@ -188,7 +183,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	lockdep_assert_held(&dev->mt76.mutex);
  
-@@ -695,18 +699,13 @@ static int mt7996_npu_hw_stop_locked(str
+@@ -697,18 +701,13 @@ static int mt7996_npu_hw_stop_locked(struct mt7996_dev *dev, bool recover)
  	if (!npu)
  		return 0;
  
@@ -210,7 +205,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  }
  
  int mt7996_npu_hw_stop(struct mt7996_dev *dev)
-@@ -725,7 +724,7 @@ int mt7996_npu_hw_stop_teardown(struct m
+@@ -727,7 +726,7 @@ int mt7996_npu_hw_stop_teardown(struct mt7996_dev *dev)
  	int err;
  
  	mutex_lock(&dev->mt76.mutex);

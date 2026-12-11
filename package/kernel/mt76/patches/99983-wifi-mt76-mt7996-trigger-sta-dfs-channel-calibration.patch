@@ -30,22 +30,12 @@ Adapted from MediaTek Logan SDK patches 0056 and 0037:
 Signed-off-by: StanleyYP Wang <StanleyYP.Wang@mediatek.com>
 [Yanghan Ye: rewrite STA DFS calibration gating with phy->dfs_cal_pending and guard AP post-CAC recalibration]
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 5aa69f8..3af6e18 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -1270,6 +1270,11 @@ mt7996_post_channel_switch(struct ieee80
- 	ieee80211_iterate_stations_mtx(hw, mt7996_mcu_update_sta_rec_bw, link);
- 
- 	ret = mt7996_mcu_rdd_resume_tx(phy);
-+	if (!ret && vif->type == NL80211_IFTYPE_AP &&
-+	    phy->mt76->dfs_state == MT_DFS_STATE_CAC &&
-+	    !test_bit(MT76_MCU_RESET, &dev->mphy.state) &&
-+	    cfg80211_chandef_identical(&phy->mt76->chandef, chandef))
-+		ret = mt7996_set_channel(phy->mt76);
- 
- out:
- 	mutex_unlock(&dev->mt76.mutex);
-@@ -1636,6 +1641,29 @@ mt7996_mac_sta_add(struct mt7996_dev *de
- 	return err;
+@@ -2641,6 +2641,29 @@ mt7996_mac_sta_rec_teardown(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+ 	}
  }
  
 +static void
@@ -74,7 +64,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  static int
  mt7996_mac_sta_links_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
  			   struct ieee80211_sta *sta, unsigned long links,
-@@ -1673,6 +1701,7 @@ mt7996_mac_sta_links_event(struct mt7996
+@@ -2682,6 +2705,7 @@ mt7996_mac_sta_links_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
  				return err;
  
  			msta_link->wcid.tx_info |= MT_WCID_TX_INFO_SET;
@@ -82,7 +72,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  			break;
  		case MT76_STA_EVENT_AUTHORIZE:
  			err = mt7996_mcu_add_sta(dev, link_conf, link_sta,
-@@ -1938,6 +1967,7 @@ mt7996_mac_sta_links_sync(struct mt7996_
+@@ -3006,6 +3030,7 @@ mt7996_mac_sta_links_sync(struct mt7996_dev *dev, struct ieee80211_vif *vif,
  			return err;
  
  		msta_link->wcid.tx_info |= MT_WCID_TX_INFO_SET;
@@ -90,9 +80,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  
  	mt7996_mac_sta_links_set_keys(dev, vif, sta, links & add);
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index d6fba28..6bc6824 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -4881,7 +4881,81 @@ int mt7996_mcu_rdd_background_enable(str
+@@ -9313,7 +9313,81 @@ int mt7996_mcu_rdd_background_enable(struct mt7996_phy *phy,
  	return mt7996_mcu_rdd_cmd(dev, RDD_START, rdd_idx, region);
  }
  
@@ -175,15 +167,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	static const u8 ch_band[] = {
  		[NL80211_BAND_2GHZ] = 0,
-@@ -4892,6 +4966,7 @@ int mt7996_mcu_set_chan_info(struct mt79
- 	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
- 	int freq1 = chandef->center_freq1;
- 	u8 band_idx = phy->mt76->band_idx;
-+	int ret;
- 	struct {
- 		/* fixed field */
- 		u8 __rsv[4];
-@@ -4922,21 +4997,12 @@ int mt7996_mcu_set_chan_info(struct mt79
+@@ -9356,21 +9430,12 @@ int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
  		.bw = mt76_connac_chan_bw(chandef),
  		.tx_path_num = hweight16(phy->mt76->chainmask),
  		.rx_path = mt7996_rx_chainmask(phy) >> dev->chainshift[band_idx],
@@ -207,42 +191,47 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (tag == UNI_CHANNEL_SWITCH)
  		req.rx_path = hweight8(req.rx_path);
  
-@@ -4946,8 +5012,20 @@ int mt7996_mcu_set_chan_info(struct mt79
- 		req.center_ch2 = ieee80211_frequency_to_channel(freq2);
- 	}
+@@ -9389,12 +9454,23 @@ int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
  
--	return mt76_mcu_send_msg(&dev->mt76, MCU_WMWA_UNI_CMD(CHANNEL_SWITCH),
--				 &req, sizeof(req), true);
-+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_WMWA_UNI_CMD(CHANNEL_SWITCH),
-+				&req, sizeof(req), true);
-+	if (!ret && tag == UNI_CHANNEL_SWITCH)
+ 	ret = mt76_mcu_send_msg(&dev->mt76, MCU_WMWA_UNI_CMD(CHANNEL_SWITCH),
+ 				&req, sizeof(req), true);
+-	if (!ret && tag == UNI_CHANNEL_SWITCH && !scan)
+-		phy->fw_offchannel = false;
++	if (!ret && tag == UNI_CHANNEL_SWITCH) {
++		if (!scan)
++			phy->fw_offchannel = false;
 +		phy->dfs_cal_pending =
 +			req.switch_reason == CH_SWITCH_DFS &&
 +			cfg80211_chandef_dfs_usable(phy->mt76->hw->wiphy,
 +						    chandef);
-+
-+	return ret;
-+}
-+
++	}
+ 
+ 	return ret;
+ }
+ 
 +int mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag)
 +{
 +	return __mt7996_mcu_set_chan_info(phy, tag, false);
- }
- 
++}
++
  int mt7996_mcu_set_punct(struct mt7996_phy *phy)
+ {
+ 	struct cfg80211_chan_def *chandef = &phy->mt76->chandef;
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 2bb2189..4a5cdf1 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -471,6 +471,7 @@ struct mt7996_phy {
- 	bool rdd_tx_paused;
+@@ -675,6 +675,7 @@ struct mt7996_phy {
  	bool sku_path_en;
  	bool offchan_bcn_stopped;
+ 	bool fw_offchannel;
 +	bool dfs_cal_pending;
  };
  
  struct mt7996_dev {
-@@ -874,6 +875,8 @@ int mt7996_mcu_add_rate_ctrl(struct mt79
+@@ -1161,6 +1162,8 @@ int mt7996_mcu_add_rate_ctrl(struct mt7996_dev *dev, struct mt7996_sta *msta,
  			     struct ieee80211_vif *vif, u8 link_id,
- 			     bool changed);
+ 			     u32 changed);
  int mt7996_set_channel(struct mt76_phy *mphy);
 +int __mt7996_mcu_set_chan_info(struct mt7996_phy *phy, u16 tag,
 +			       bool sta_dfs_cal);

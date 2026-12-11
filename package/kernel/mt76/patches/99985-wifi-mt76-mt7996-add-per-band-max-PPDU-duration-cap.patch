@@ -16,9 +16,11 @@ kstrtouint parsing) for runtime inspection and override.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 18581b9..ba13816 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
-@@ -39,6 +39,97 @@ mt7996_implicit_txbf_get(void *data, u64
+@@ -39,6 +39,97 @@ mt7996_implicit_txbf_get(void *data, u64 *val)
  DEFINE_DEBUGFS_ATTRIBUTE(fops_implicit_txbf, mt7996_implicit_txbf_get,
  			 mt7996_implicit_txbf_set, "%lld\n");
  
@@ -116,7 +118,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  /* test knob of system error recovery */
  static ssize_t
  mt7996_sys_recovery_set(struct file *file, const char __user *user_buf,
-@@ -1084,6 +1175,9 @@ int mt7996_init_debugfs(struct mt7996_de
+@@ -1355,6 +1446,9 @@ int mt7996_init_debugfs(struct mt7996_dev *dev)
  			    &mt7996_fw_util_wa_fops);
  	debugfs_create_file("implicit_txbf", 0600, dir, dev,
  			    &fops_implicit_txbf);
@@ -126,9 +128,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	debugfs_create_devm_seqfile(dev->mt76.dev, "twt_stats", dir,
  				    mt7996_twt_stats);
  	debugfs_create_file("rf_regval", 0600, dir, dev, &fops_rf_regval);
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 9cb3284..04ec973 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -625,7 +625,7 @@ mt7996_init_wiphy(struct ieee80211_hw *h
+@@ -648,7 +648,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
  }
  
  static int
@@ -137,7 +141,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	u32 mask, set;
  
-@@ -664,8 +664,79 @@ mt7996_mac_init_band(struct mt7996_dev *
+@@ -687,8 +687,79 @@ mt7996_mac_init_band(struct mt7996_dev *dev, u8 band)
  	 */
  	mt76_set(dev, MT_AGG_ACR4(band), MT_AGG_ACR_PPDU_TXS2H);
  
@@ -218,7 +222,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	return 0;
  }
-@@ -690,7 +761,7 @@ static int mt7996_mac_init_basic_rates(s
+@@ -713,7 +784,7 @@ static int mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
  	return 0;
  }
  
@@ -227,7 +231,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  #define HIF_TXD_V2_1	0x21
  	struct mt7996_phy *phy;
-@@ -753,7 +824,7 @@ int mt7996_mac_init(struct mt7996_dev *d
+@@ -772,7 +843,7 @@ int mt7996_mac_init(struct mt7996_dev *dev)
  		return ret;
  
  	for (i = MT_BAND0; i <= MT_BAND2; i++) {
@@ -236,7 +240,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		if (ret)
  			return ret;
  	}
-@@ -918,7 +989,7 @@ int mt7996_init_work_run(struct mt7996_d
+@@ -934,7 +1005,7 @@ int mt7996_init_work_run(struct mt7996_dev *dev)
  	if (ret)
  		return ret;
  
@@ -245,9 +249,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (ret)
  		return ret;
  
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index ef7f888..eed58ae 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2431,7 +2431,7 @@ enable_napi:
+@@ -2808,7 +2808,7 @@ enable_napi:
  	if (ret)
  		goto out;
  
@@ -256,8 +262,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (ret)
  		goto out;
  	mt7996_for_each_phy(dev, phy)
-@@ -2871,6 +2871,9 @@ out:
- 			mutex_unlock(&dev->mt76.mutex);
+@@ -3428,6 +3428,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 			wiphy_unlock(hw->wiphy);
  			return;
  		}
 +	} else {
@@ -266,9 +272,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  
  	ieee80211_wake_queues(hw);
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 2151b71..f6b6e92 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -610,8 +610,20 @@ struct mt7996_dev {
+@@ -840,8 +840,20 @@ struct mt7996_dev {
  
  	bool vow_atf_en;
  	bool init_work_done;
@@ -289,7 +297,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  enum {
  	WFDMA0 = 0x0,
  	WFDMA1,
-@@ -1028,7 +1040,9 @@ static inline bool mt7996_has_ext_eeprom
+@@ -1348,7 +1360,9 @@ static inline bool mt7996_has_sta_prof_cntdwn(struct mt7996_dev *dev)
  }
  
  int mt7996_init_work_run(struct mt7996_dev *dev);
@@ -297,12 +305,14 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +int mt7996_mac_init(struct mt7996_dev *dev, bool reinit);
 +void mt7996_mac_apply_max_ppdu(struct mt7996_dev *dev, u8 band, bool reinit);
 +int mt7996_mac_set_max_ppdu(struct mt7996_dev *dev, u8 band, u16 us);
- u32 mt7996_mac_wtbl_lmac_addr(struct mt7996_dev *dev, u16 wcid, u8 dw);
- bool mt7996_mac_wtbl_update(struct mt7996_dev *dev, int idx, u32 mask);
  void mt7996_mac_reset_counters(struct mt7996_phy *phy);
+ void mt7996_mac_cca_stats_reset(struct mt7996_phy *phy);
+ void mt7996_mac_enable_nf(struct mt7996_dev *dev, u8 band);
+diff --git a/mt7996/regs.h b/mt7996/regs.h
+index c71e686..01050f5 100644
 --- a/mt7996/regs.h
 +++ b/mt7996/regs.h
-@@ -385,6 +385,11 @@ enum offs_rev {
+@@ -413,6 +413,11 @@ enum offs_rev {
  
  #define MT_AGG_ACR4(_band)			MT_WF_AGG(_band, 0x3c)
  #define MT_AGG_ACR_PPDU_TXS2H			BIT(1)

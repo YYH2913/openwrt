@@ -21,9 +21,70 @@ Keep the complete unregister path unchanged for module removal.
 
 Assisted-by: Codex:GPT-5.6-sol
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/dma.c b/mt7996/dma.c
+index 46d213c..69ab060 100644
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -259,7 +259,7 @@ void mt7996_dma_prefetch(struct mt7996_dev *dev)
+ 		__mt7996_dma_prefetch(dev, MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0));
+ }
+ 
+-static void mt7996_dma_disable(struct mt7996_dev *dev, bool reset)
++void mt7996_dma_disable(struct mt7996_dev *dev, bool reset)
+ {
+ 	u32 hif1_ofs = 0;
+ 
+diff --git a/mt7996/init.c b/mt7996/init.c
+index f28626c..5a3d33b 100644
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -1939,3 +1939,21 @@ void mt7996_unregister_device(struct mt7996_dev *dev)
+ 
+ 	mt76_free_device(&dev->mt76);
+ }
++
++void mt7996_shutdown_device(struct mt7996_dev *dev)
++{
++	if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
++		mtk_wed_device_stop(&dev->mt76.mmio.wed_hif2);
++
++	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
++		mtk_wed_device_stop(&dev->mt76.mmio.wed);
++
++	mt76_npu_disable_irqs(&dev->mt76);
++	mt7996_irq_disable(dev, ~0);
++	mt7996_dma_disable(dev, true);
++
++	if (is_mt7990(&dev->mt76)) {
++		dev->recovery.hw_full_reset = true;
++		mt7996_wfsys_reset(dev);
++	}
++}
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index afefc62..d0d65f6 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -1032,6 +1032,7 @@ u64 __mt7996_get_tsf(struct ieee80211_hw *hw, struct mt7996_vif_link *link);
+ int mt7996_register_device(struct mt7996_dev *dev);
+ void mt7996_unregister_device(struct mt7996_dev *dev);
+ int mt7996_global_wcid_init(struct mt7996_dev *dev);
++void mt7996_shutdown_device(struct mt7996_dev *dev);
+ int mt7996_vif_link_add(struct mt76_phy *mphy, struct ieee80211_vif *vif,
+ 			struct ieee80211_bss_conf *link_conf,
+ 			struct mt76_vif_link *mlink);
+@@ -1048,6 +1049,7 @@ int mt7996_dma_init(struct mt7996_dev *dev);
+ void mt7996_dma_reset(struct mt7996_dev *dev, bool force);
+ void mt7996_dma_prefetch(struct mt7996_dev *dev);
+ void mt7996_dma_rx_napi_disable(struct mt7996_dev *dev);
++void mt7996_dma_disable(struct mt7996_dev *dev, bool reset);
+ void mt7996_dma_cleanup(struct mt7996_dev *dev);
+ void mt7996_dma_start(struct mt7996_dev *dev, bool reset, bool wed_reset);
+ int mt7996_init_tx_queues(struct mt7996_phy *phy, int idx,
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index e1f6e22..3af4b2d 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -234,6 +234,11 @@ static void mt7996_hif_remove(struct pci
+@@ -240,6 +240,11 @@ static void mt7996_hif_remove(struct pci_dev *pdev)
  	list_del(&hif->list);
  }
  
@@ -35,7 +96,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  static void mt7996_pci_remove(struct pci_dev *pdev)
  {
  	struct mt76_dev *mdev;
-@@ -245,11 +250,32 @@ static void mt7996_pci_remove(struct pci
+@@ -251,11 +256,32 @@ static void mt7996_pci_remove(struct pci_dev *pdev)
  	mt7996_unregister_device(dev);
  }
  
@@ -68,7 +129,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  };
  
  struct pci_driver mt7996_pci_driver = {
-@@ -257,6 +283,7 @@ struct pci_driver mt7996_pci_driver = {
+@@ -263,6 +289,7 @@ struct pci_driver mt7996_pci_driver = {
  	.id_table	= mt7996_pci_device_table,
  	.probe		= mt7996_pci_probe,
  	.remove		= mt7996_pci_remove,
@@ -76,56 +137,3 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  };
  
  MODULE_DEVICE_TABLE(pci, mt7996_pci_device_table);
---- a/mt7996/init.c
-+++ b/mt7996/init.c
-@@ -1857,3 +1857,21 @@ void mt7996_unregister_device(struct mt7
- 
- 	mt76_free_device(&dev->mt76);
- }
-+
-+void mt7996_shutdown_device(struct mt7996_dev *dev)
-+{
-+	if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
-+		mtk_wed_device_stop(&dev->mt76.mmio.wed_hif2);
-+
-+	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
-+		mtk_wed_device_stop(&dev->mt76.mmio.wed);
-+
-+	mt76_npu_disable_irqs(&dev->mt76);
-+	mt7996_irq_disable(dev, ~0);
-+	mt7996_dma_disable(dev, true);
-+
-+	if (is_mt7990(&dev->mt76)) {
-+		dev->recovery.hw_full_reset = true;
-+		mt7996_wfsys_reset(dev);
-+	}
-+}
---- a/mt7996/mt7996.h
-+++ b/mt7996/mt7996.h
-@@ -728,6 +728,7 @@ irqreturn_t mt7996_irq_handler(int irq,
- u64 __mt7996_get_tsf(struct ieee80211_hw *hw, struct mt7996_vif_link *link);
- int mt7996_register_device(struct mt7996_dev *dev);
- void mt7996_unregister_device(struct mt7996_dev *dev);
-+void mt7996_shutdown_device(struct mt7996_dev *dev);
- int mt7996_vif_link_add(struct mt76_phy *mphy, struct ieee80211_vif *vif,
- 			struct ieee80211_bss_conf *link_conf,
- 			struct mt76_vif_link *mlink);
-@@ -743,6 +744,7 @@ bool mt7996_eeprom_has_background_radar(
- int mt7996_dma_init(struct mt7996_dev *dev);
- void mt7996_dma_reset(struct mt7996_dev *dev, bool force);
- void mt7996_dma_prefetch(struct mt7996_dev *dev);
-+void mt7996_dma_disable(struct mt7996_dev *dev, bool reset);
- void mt7996_dma_cleanup(struct mt7996_dev *dev);
- void mt7996_dma_start(struct mt7996_dev *dev, bool reset, bool wed_reset);
- int mt7996_init_tx_queues(struct mt7996_phy *phy, int idx,
---- a/mt7996/dma.c
-+++ b/mt7996/dma.c
-@@ -258,7 +258,7 @@ void mt7996_dma_prefetch(struct mt7996_d
- 		__mt7996_dma_prefetch(dev, MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0));
- }
- 
--static void mt7996_dma_disable(struct mt7996_dev *dev, bool reset)
-+void mt7996_dma_disable(struct mt7996_dev *dev, bool reset)
- {
- 	u32 hif1_ofs = 0;
- 

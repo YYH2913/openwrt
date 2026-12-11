@@ -26,12 +26,14 @@ Assisted-by: Codex:GPT-5.6-sol
  npu.c         | 101 ++++++++++++++++++++++++++++++++++++++++++++------
  5 files changed, 110 insertions(+), 13 deletions(-)
 
+diff --git a/mt76.h b/mt76.h
+index 22f397c..4372f03 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -258,8 +258,10 @@ struct mt76_queue {
- 	int ndesc;
+@@ -259,8 +259,10 @@ struct mt76_queue {
  	int queued;
  	int buf_size;
+ 	int pending;
 +	int npu_irq;
  	bool stopped;
  	bool blocked;
@@ -39,7 +41,7 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	u8 buf_offset;
  	u16 flags;
-@@ -1687,6 +1689,7 @@ int mt76_npu_dma_add_buf(struct mt76_phy
+@@ -1881,6 +1883,7 @@ int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
  			 struct sk_buff *skb, struct mt76_queue_buf *buf,
  			 void *txwi_ptr);
  int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q);
@@ -47,7 +49,7 @@ Assisted-by: Codex:GPT-5.6-sol
  int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q);
  void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q);
  void mt76_npu_disable_irqs(struct mt76_dev *dev);
-@@ -1721,6 +1724,10 @@ static inline int mt76_npu_fill_rx_queue
+@@ -1915,6 +1918,10 @@ static inline int mt76_npu_fill_rx_queue(struct mt76_dev *dev,
  	return 0;
  }
  
@@ -58,31 +60,30 @@ Assisted-by: Codex:GPT-5.6-sol
  static inline void mt76_npu_queue_cleanup(struct mt76_dev *dev,
  					  struct mt76_queue *q)
  {
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 469a7ef..f28626c 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1838,7 +1838,7 @@ error:
+@@ -1322,8 +1322,14 @@ int mt7996_global_wcid_init(struct mt7996_dev *dev)
  
- void mt7996_unregister_device(struct mt7996_dev *dev)
+ static void mt7996_stop_hardware(struct mt7996_dev *dev)
  {
--	int i;
-+	int i, err;
- 
++	int err;
++
  	cancel_work_sync(&dev->dump_work);
- 	cancel_work_sync(&dev->wed_rro.work);
-@@ -1849,6 +1849,10 @@ void mt7996_unregister_device(struct mt7
- 	mt7996_unregister_thermal(&dev->phy);
- 	mt7996_coredump_unregister(dev);
- 	mt76_unregister_device(&dev->mt76);
+ 	cancel_work_sync(&dev->reset_work);
 +	err = mt7996_npu_hw_stop(dev);
 +	if (err)
 +		dev_warn(dev->mt76.dev, "failed to stop NPU: %d\n", err);
 +	mt76_npu_rx_queues_deinit(&dev->mt76);
- 	mt7996_wed_rro_free(dev);
- 	for (i = 0; i < ARRAY_SIZE(dev->mt76.napi); i++) {
- 		if (dev->mt76.napi[i].dev)
+ 	mt7996_dma_rx_napi_disable(dev);
+ 	mt7996_mcu_exit(dev);
+ 	cancel_work_sync(&dev->reconf_work);
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+index 059c3ab..e85ce39 100644
 --- a/mt7996/mmio.c
 +++ b/mt7996/mmio.c
-@@ -726,6 +726,9 @@ static void mt7996_rx_poll_complete(stru
+@@ -740,6 +740,9 @@ static void mt7996_rx_poll_complete(struct mt76_dev *mdev,
  	if (q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1) {
  		struct airoha_npu *npu;
  
@@ -92,9 +93,11 @@ Assisted-by: Codex:GPT-5.6-sol
  		npu = rcu_dereference(mdev->mmio.npu);
  		if (npu)
  			airoha_npu_wlan_enable_irq(npu, q - MT_RXQ_NPU0);
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index a7c23b3..e1f6e22 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -108,7 +108,7 @@ static int mt7996_pci_probe(struct pci_d
+@@ -108,7 +108,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  	struct pci_dev *hif2_dev;
  	struct mt7996_hif *hif2;
  	struct mt7996_dev *dev;
@@ -103,7 +106,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	struct mt76_dev *mdev;
  
  	ret = pcim_enable_device(pdev);
-@@ -205,6 +205,10 @@ static int mt7996_pci_probe(struct pci_d
+@@ -205,6 +205,10 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  	return 0;
  
  free_hif2_irq:
@@ -114,9 +117,11 @@ Assisted-by: Codex:GPT-5.6-sol
  	if (dev->hif2)
  		devm_free_irq(mdev->dev, hif2_irq, dev);
  free_hif2_wed_irq_vector:
+diff --git a/npu.c b/npu.c
+index 1e315e2..8a95cd8 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -282,17 +282,30 @@ int mt76_npu_rx_queue_init(struct mt76_d
+@@ -294,17 +294,30 @@ int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q)
  	name = devm_kasprintf(dev->dev, GFP_KERNEL, "mt76-npu.%d", index);
  	if (!name) {
  		err = -ENOMEM;
@@ -153,7 +158,7 @@ Assisted-by: Codex:GPT-5.6-sol
  out:
  	mutex_unlock(&dev->mutex);
  
-@@ -300,6 +313,69 @@ out:
+@@ -312,6 +325,69 @@ out:
  }
  EXPORT_SYMBOL_GPL(mt76_npu_rx_queue_init);
  
@@ -223,7 +228,7 @@ Assisted-by: Codex:GPT-5.6-sol
  static int mt76_npu_setup_tc_block_cb(enum tc_setup_type type,
  				      void *type_data, void *cb_priv)
  {
-@@ -523,16 +599,17 @@ void mt76_npu_deinit(struct mt76_dev *de
+@@ -535,16 +611,17 @@ void mt76_npu_deinit(struct mt76_dev *dev)
  
  	npu = rcu_replace_pointer(dev->mmio.npu, NULL,
  				  lockdep_is_held(&dev->mutex));

@@ -16,9 +16,11 @@ Useful for diagnosing token pool starvation between NPU-offloaded
 bands (2.4GHz/6GHz) and DMA-path bands (5GHz).
 
 Signed-off-by: Ryan Chen <rchen14b@gmail.com>
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 2b7f779..44ecd81 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
-@@ -990,6 +990,68 @@ static int mt7996_vow_atf_get(void *data
+@@ -1251,6 +1251,68 @@ static int mt7996_vow_atf_get(void *data, u64 *val)
  DEFINE_DEBUGFS_ATTRIBUTE(fops_vow_atf, mt7996_vow_atf_get, mt7996_vow_atf_set,
  			 "%lld\n");
  
@@ -87,7 +89,7 @@ Signed-off-by: Ryan Chen <rchen14b@gmail.com>
  int mt7996_init_debugfs(struct mt7996_dev *dev)
  {
  	struct dentry *dir;
-@@ -1021,6 +1083,8 @@ int mt7996_init_debugfs(struct mt7996_de
+@@ -1292,6 +1354,8 @@ int mt7996_init_debugfs(struct mt7996_dev *dev)
  			    &fops_radar_trigger);
  	debugfs_create_devm_seqfile(dev->mt76.dev, "rdd_monitor", dir,
  				    mt7996_rdd_monitor);

@@ -17,9 +17,11 @@ existing software timers and triggers unchanged.
 
 Fixes: b7a6c0effff3 ("wifi: mt76: mt7996: enable full system reset support")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/init.c b/mt7996/init.c
+index c1ea4d1..b549416 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -287,15 +287,13 @@ static int mt7996_thermal_init(struct mt
+@@ -293,15 +293,13 @@ static int mt7996_thermal_init(struct mt7996_phy *phy)
  	return 0;
  }
  
@@ -39,7 +41,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* select TX blink mode, 2: only data frames */
  	mt76_rmw_field(dev, MT_TMAC_TCR0(mphy->band_idx), MT_TMAC_TCR0_TX_BLINK, 2);
-@@ -325,6 +323,57 @@ static void mt7996_led_set_config(struct
+@@ -331,6 +329,57 @@ static void mt7996_led_set_config(struct led_classdev *led_cdev,
  	mt76_clear(dev, MT_LED_CTRL(mphy->band_idx), MT_LED_CTRL_KICK);
  }
  
@@ -97,17 +99,19 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  static int mt7996_led_set_blink(struct led_classdev *led_cdev,
  				unsigned long *delay_on,
  				unsigned long *delay_off)
-@@ -1846,6 +1895,7 @@ void mt7996_cleanup_device(struct mt7996
- 	int i, err;
+@@ -1949,6 +1998,7 @@ void mt7996_cleanup_device(struct mt7996_dev *dev)
  
+ 	mt7996_set_hw_init_done(dev, false);
  	mt7996_stop_recovery(dev);
 +	mt7996_led_block(dev, true);
  	cancel_work_sync(&dev->init_work);
  	cancel_work_sync(&dev->dump_work);
  	cancel_work_sync(&dev->wed_rro.work);
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index ffba1f9..5bcb712 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2412,6 +2412,7 @@ mt7996_mac_full_reset(struct mt7996_dev
+@@ -2910,6 +2910,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  	bool stop_failed;
  
  	dev->recovery.hw_full_reset = true;
@@ -115,7 +119,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	set_bit(MT76_RESTART, &dev->mphy.state);
  	set_bit(MT76_MCU_RESET, &dev->mphy.state);
-@@ -2476,6 +2477,7 @@ mt7996_mac_full_reset(struct mt7996_dev
+@@ -3001,6 +3002,7 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  
  	mutex_unlock(&dev->mt76.mutex);
  
@@ -123,9 +127,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	ieee80211_wake_queues(mt76_hw(dev));
  
  	ieee80211_restart_hw(mt76_hw(dev));
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+index 3108c88..069a877 100644
 --- a/mt7996/mmio.c
 +++ b/mt7996/mmio.c
-@@ -655,6 +655,7 @@ static int mt7996_mmio_init(struct mt76_
+@@ -671,6 +671,7 @@ static int mt7996_mmio_init(struct mt76_dev *mdev,
  	mt76_mmio_init(&dev->mt76, mem_base);
  	spin_lock_init(&dev->reg_lock);
  	spin_lock_init(&dev->recovery_lock);
@@ -133,9 +139,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	switch (device_id) {
  	case MT7996_DEVICE_ID:
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index ffdf982..f4e637d 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -485,6 +485,15 @@ struct mt7996_dev {
+@@ -690,6 +690,15 @@ struct mt7996_dev {
  	struct mt7996_hif *hif2;
  	int irq, hif2_irq;
  	spinlock_t recovery_lock;
@@ -151,10 +159,10 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	bool removing;
  	struct mt7996_reg_desc reg;
  	u8 q_id[MT7996_MAX_QUEUE];
-@@ -802,6 +811,8 @@ int mt7996_init_tx_queues(struct mt7996_
- void mt7996_init_txpower(struct mt7996_phy *phy);
+@@ -1066,6 +1075,8 @@ void mt7996_init_txpower(struct mt7996_phy *phy);
  int mt7996_txbf_init(struct mt7996_dev *dev);
  void mt7996_reset(struct mt7996_dev *dev);
+ void mt7996_mac_full_reset_queue(struct mt7996_dev *dev);
 +void mt7996_led_block(struct mt7996_dev *dev, bool teardown);
 +void mt7996_led_resume(struct mt7996_dev *dev);
  int mt7996_run(struct mt7996_phy *phy);
