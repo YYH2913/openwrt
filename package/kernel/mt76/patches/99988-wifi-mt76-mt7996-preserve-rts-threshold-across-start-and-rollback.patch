@@ -17,16 +17,20 @@ radio succeeds.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 04ec973..c9e9079 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -487,6 +487,7 @@ mt7996_init_wiphy_band(struct ieee80211_
- 	phy->slottime = 9;
+@@ -494,6 +494,7 @@ mt7996_init_wiphy_band(struct ieee80211_hw *hw, struct mt7996_phy *phy)
  	phy->beacon_rate = -1;
+ 	phy->txpower = INT_MIN;
  	phy->rxfilter = MT_WF_RFCR_DROP_OTHER_UC;
 +	phy->rts_thresh = U32_MAX;
  
  	if (phy->mt76->cap.has_2ghz) {
  		phy->mt76->sband_2g.sband.ht_cap.cap |=
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 05bdaa2..c0bdd24 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
 @@ -14,7 +14,7 @@ int mt7996_run(struct mt7996_phy *phy)
@@ -38,7 +42,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (ret)
  		return ret;
  
-@@ -2298,24 +2298,46 @@ static int mt7996_set_rts_threshold(stru
+@@ -3410,24 +3410,46 @@ static int mt7996_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
  				    u32 val)
  {
  	struct mt7996_dev *dev = mt7996_hw_dev(hw);
@@ -91,9 +95,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mutex_unlock(&dev->mt76.mutex);
  
  	return ret;
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index f6b6e92..9764b9b 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -446,6 +446,7 @@ struct mt7996_phy {
+@@ -644,6 +644,7 @@ struct mt7996_phy {
  	u32 throttle_temp[2]; /* 0: critical high, 1: maximum */
  
  	u32 rxfilter;

@@ -29,9 +29,11 @@ Fix the remaining host/NPU ring ownership gaps:
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/dma.c b/dma.c
+index ddac28b..be710b4 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -993,6 +993,9 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev
+@@ -991,6 +991,9 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
  		return;
  	}
  
@@ -41,7 +43,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	do {
  		spin_lock_bh(&q->lock);
  		buf = mt76_dma_dequeue(dev, q, true, NULL, NULL, &more, NULL);
-@@ -1030,6 +1033,10 @@ mt76_dma_rx_reset(struct mt76_dev *dev,
+@@ -1028,6 +1031,10 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
  	if (!q->ndesc)
  		return;
  
@@ -52,7 +54,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (!mt76_queue_is_wed_rro_ind(q) &&
  	    !mt76_queue_is_wed_rro_rxdmad_c(q) && !mt76_queue_is_npu(q)) {
  		int i;
-@@ -1050,13 +1057,6 @@ mt76_dma_rx_reset(struct mt76_dev *dev,
+@@ -1048,13 +1055,6 @@ mt76_dma_rx_reset(struct mt76_dev *dev, enum mt76_rxq_id qid)
  	    mt76_queue_is_wed_rro(q))
  		return;
  
@@ -66,7 +68,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt76_dma_sync_idx(dev, q);
  	if (mt76_queue_is_npu(q))
  		mt76_npu_fill_rx_queue(dev, q);
-@@ -1262,7 +1262,8 @@ mt76_dma_init(struct mt76_dev *dev,
+@@ -1260,7 +1260,8 @@ mt76_dma_init(struct mt76_dev *dev,
  	init_completion(&dev->mmio.wed_reset_complete);
  
  	mt76_for_each_q_rx(dev, i) {
@@ -76,9 +78,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  			continue;
  
  		mt76_dma_rx_queue_init(dev, i, poll);
+diff --git a/mt7996/dma.c b/mt7996/dma.c
+index 8de4b52..111b15a 100644
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -657,6 +657,9 @@ void mt7996_dma_rro_start(struct mt7996_
+@@ -637,6 +637,9 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev)
  		return;
  	}
  
@@ -88,7 +92,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (is_mt7996(&dev->mt76)) {
  		mt76_queue_rx_init(dev, MT_RXQ_MSDU_PAGE_BAND1,
  				   mt76_dma_rx_poll);
-@@ -680,8 +683,7 @@ void mt7996_dma_rro_start(struct mt7996_
+@@ -660,8 +663,7 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev)
  				   mt76_dma_rx_poll);
  	}
  
@@ -98,7 +102,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  }
  
  int mt7996_dma_init(struct mt7996_dev *dev)
-@@ -915,7 +917,8 @@ int mt7996_dma_init(struct mt7996_dev *d
+@@ -895,7 +897,8 @@ int mt7996_dma_init(struct mt7996_dev *dev)
  				/* tx free notify event from WA for band0 */
  				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].flags = MT_WED_Q_TXFREE;
  				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].wed = wed;
@@ -108,7 +112,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  				dev->mt76.q_rx[MT_RXQ_TXFREE_BAND0].flags = MT_NPU_Q_TXFREE(0);
  			}
  
-@@ -1097,10 +1100,13 @@ void mt7996_dma_reset(struct mt7996_dev
+@@ -1102,10 +1105,13 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
  	mt76_for_each_q_rx(&dev->mt76, i) {
  		struct mt76_queue *q = &dev->mt76.q_rx[i];
  

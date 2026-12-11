@@ -12,9 +12,11 @@ advertised subframe cap.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index a93511f..d6fba28 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2108,6 +2108,9 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_d
+@@ -3580,6 +3580,9 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
  	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_HW_AMSDU, sizeof(*amsdu));
  	amsdu = (struct sta_rec_amsdu *)tlv;
  	amsdu->max_amsdu_num = 31;

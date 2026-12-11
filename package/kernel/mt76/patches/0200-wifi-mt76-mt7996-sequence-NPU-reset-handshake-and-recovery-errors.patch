@@ -25,9 +25,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  mt7996/npu.c    |  30 ++++++++---
  3 files changed, 132 insertions(+), 45 deletions(-)
 
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 153d8c3..14215cc 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2199,6 +2199,8 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2532,6 +2532,8 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  
  	/* disable all tx/rx napi */
  	mt76_worker_disable(&dev->mt76.tx_worker);
@@ -36,7 +38,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt76_for_each_q_rx(mdev, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
-@@ -2209,12 +2211,16 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2542,12 +2544,16 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
@@ -53,7 +55,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt76_for_each_q_rx(mdev, i) {
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
-@@ -2222,11 +2228,11 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2555,11 +2561,11 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  
  		if (mdev->q_rx[i].ndesc) {
  			napi_enable(&dev->mt76.napi[i]);
@@ -68,18 +70,17 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
  	clear_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
  
-@@ -2285,6 +2291,10 @@ mt7996_mac_restart(struct mt7996_dev *de
- 	if (ret)
+@@ -2619,6 +2625,9 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  		goto out;
  
+ 	mt7996_mcu_set_dup_wtbl(dev);
 +	ret = __mt7996_npu_hw_init(dev);
 +	if (ret)
 +		goto out;
-+
+ 
  	mt7996_for_each_phy(dev, phy) {
  		if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
- 			continue;
-@@ -2296,13 +2306,36 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2643,13 +2652,36 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  
  out:
  	/* reset done */
@@ -121,8 +122,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	mt76_worker_enable(&dev->mt76.tx_worker);
  	return ret;
-@@ -2341,13 +2374,13 @@ mt7996_mac_reset_vif_iter(void *data, u8
- 	rcu_read_unlock();
+@@ -2796,14 +2828,14 @@ mt7996_mac_reset_vif_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
+ 	eth_zero_addr(priv->deflink.bmc_bssid);
  }
  
 -static void
@@ -130,6 +131,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  mt7996_mac_full_reset(struct mt7996_dev *dev)
  {
  	struct ieee80211_hw *hw = mt76_hw(dev);
+ 	struct mt7996_twt_flow *flow, *tmp;
  	struct mt7996_phy *phy;
  	LIST_HEAD(list);
 -	int i;
@@ -137,9 +139,9 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	dev->recovery.hw_full_reset = true;
  
-@@ -2364,12 +2397,16 @@ mt7996_mac_full_reset(struct mt7996_dev
- 
+@@ -2825,12 +2857,16 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  	mutex_lock(&dev->mt76.mutex);
+ 	mt76_put_kept_links(&dev->mt76);
  	for (i = 0; i < 10; i++) {
 -		if (!mt7996_mac_restart(dev))
 +		ret = mt7996_mac_restart(dev);
@@ -155,9 +157,9 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +		return ret;
 +	}
  
- 	mt7996_for_each_phy(dev, phy) {
- 		phy->omac_mask = 0;
-@@ -2409,6 +2446,8 @@ mt7996_mac_full_reset(struct mt7996_dev
+ 	if (dev->rdd2_phy)
+ 		cfg80211_background_cac_abort(dev->rdd2_phy->mt76->hw->wiphy);
+@@ -2892,6 +2928,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
  	ieee80211_wake_queues(mt76_hw(dev));
  
  	ieee80211_restart_hw(mt76_hw(dev));
@@ -165,8 +167,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +	return 0;
  }
  
- void mt7996_mac_reset_work(struct work_struct *work)
-@@ -2416,7 +2455,7 @@ void mt7996_mac_reset_work(struct work_s
+ /* an L1 recovery frees the beacon templates and the AP Removal Timer counts
+@@ -2972,7 +3010,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	struct ieee80211_hw *hw;
  	struct mt7996_dev *dev;
  	struct mt7996_phy *phy;
@@ -175,7 +177,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	dev = container_of(work, struct mt7996_dev, reset_work);
  	if (READ_ONCE(dev->removing))
-@@ -2434,7 +2473,11 @@ void mt7996_mac_reset_work(struct work_s
+@@ -2990,7 +3028,11 @@ void mt7996_mac_reset_work(struct work_struct *work)
  		else
  			dev->recovery.wm_reset_count++;
  
@@ -188,7 +190,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  		/* enable mcu irq */
  		mt7996_irq_enable(dev, MT_INT_MCU_CMD);
-@@ -2443,8 +2486,6 @@ void mt7996_mac_reset_work(struct work_s
+@@ -2999,8 +3041,6 @@ void mt7996_mac_reset_work(struct work_struct *work)
  		/* enable WA/WM WDT */
  		mt76_set(dev, MT_WFDMA0_MCU_HOST_INT_ENA, MT_MCU_CMD_WDT_MASK);
  
@@ -197,116 +199,42 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		return;
  	}
  
-@@ -2460,7 +2501,8 @@ void mt7996_mac_reset_work(struct work_s
- 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
- 		mtk_wed_device_stop(&dev->mt76.mmio.wed);
+@@ -3011,7 +3051,8 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 		 wiphy_name(hw->wiphy));
  
+ 	mt7996_wed_stop(dev);
 -	mt7996_npu_hw_stop(dev);
 +	/* NPU must drain while its RX NAPI is still running. */
 +	ret = mt7996_npu_hw_stop(dev);
  	ieee80211_stop_queues(mt76_hw(dev));
  
  	set_bit(MT76_RESET, &dev->mphy.state);
-@@ -2494,20 +2536,27 @@ void mt7996_mac_reset_work(struct work_s
+@@ -3047,6 +3088,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
 +	if (ret)
-+		goto out;
++		goto abort;
 +
-+	ret = -ETIMEDOUT;
  	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
- 
--	if (mt7996_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
--		mt7996_dma_reset(dev, false);
-+	if (!mt7996_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE))
-+		goto out;
- 
--		mt7996_tx_token_put(dev);
--		idr_init(&dev->mt76.token);
-+	mt7996_dma_reset(dev, false);
- 
--		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
--		mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
--	}
-+	mt7996_tx_token_put(dev);
-+	idr_init(&dev->mt76.token);
-+
-+	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
-+	if (!mt7996_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE))
-+		goto out;
- 
- 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
--	mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
-+	if (!mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE))
-+		goto out;
- 
- 	/* enable DMA Rx/Tx and interrupt */
- 	mt7996_dma_start(dev, false, false);
-@@ -2532,11 +2581,18 @@ void mt7996_mac_reset_work(struct work_s
+ 	if (!mt7996_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE))
+ 		goto abort;
+@@ -3089,7 +3133,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
  				     MT_INT_TX_RX_DONE_EXT);
  	}
  
 -	__mt7996_npu_hw_init(dev);
 +	ret = __mt7996_npu_hw_init(dev);
++	if (ret)
++		goto abort;
  
--	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
--	mt7996_for_each_phy(dev, phy)
--		clear_bit(MT76_RESET, &phy->mt76->state);
-+out:
-+	if (!ret) {
-+		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
-+		mt7996_for_each_phy(dev, phy)
-+			clear_bit(MT76_RESET, &phy->mt76->state);
-+	}
-+	if (ret) {
-+		mt7996_irq_disable(dev, ~0);
-+		mt76_npu_disable_irqs(&dev->mt76);
-+	}
- 
- 	mt76_for_each_q_rx(&dev->mt76, i) {
- 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
-@@ -2551,19 +2607,30 @@ void mt7996_mac_reset_work(struct work_s
- 			continue;
- 
- 		napi_enable(&dev->mt76.napi[i]);
--		local_bh_disable();
--		napi_schedule(&dev->mt76.napi[i]);
--		local_bh_enable();
-+		if (!ret) {
-+			local_bh_disable();
-+			napi_schedule(&dev->mt76.napi[i]);
-+			local_bh_enable();
-+		}
- 	}
- 
--	tasklet_schedule(&dev->mt76.irq_tasklet);
-+	if (!ret)
-+		tasklet_schedule(&dev->mt76.irq_tasklet);
- 
- 	mt76_worker_enable(&dev->mt76.tx_worker);
- 
- 	napi_enable(&dev->mt76.tx_napi);
--	local_bh_disable();
--	napi_schedule(&dev->mt76.tx_napi);
--	local_bh_enable();
-+	if (!ret) {
-+		local_bh_disable();
-+		napi_schedule(&dev->mt76.tx_napi);
-+		local_bh_enable();
-+	}
-+
-+	if (ret) {
-+		dev_err(dev->mt76.dev, "L1 SER recovery failed: %d\n", ret);
-+		mutex_unlock(&dev->mt76.mutex);
-+		return;
-+	}
- 
- 	ieee80211_wake_queues(hw);
- 	mt7996_update_beacons(dev);
+ 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+ 	mt7996_for_each_phy(dev, phy)
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 187259d..de6e5a4 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -1077,11 +1077,17 @@ void mt7996_dma_rro_start(struct mt7996_
+@@ -1430,11 +1430,17 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev);
  
  #ifdef CONFIG_MT7996_NPU
  int __mt7996_npu_hw_init(struct mt7996_dev *dev);
@@ -324,9 +252,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  static inline int __mt7996_npu_hw_init(struct mt7996_dev *dev)
  {
  	return 0;
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 4ea7e69..3b180c6 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
-@@ -684,16 +684,16 @@ static int mt7996_npu_hw_stop_once(struc
+@@ -686,16 +686,16 @@ static int mt7996_npu_hw_stop_once(struct mt7996_dev *dev,
  	return err;
  }
  
@@ -346,7 +276,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	err = mt7996_npu_hw_stop_once(dev, npu);
  	if (recover && (err == -ETIMEDOUT || err == -EAGAIN)) {
-@@ -701,18 +701,32 @@ static int __mt7996_npu_hw_stop(struct m
+@@ -703,18 +703,32 @@ static int __mt7996_npu_hw_stop(struct mt7996_dev *dev, bool recover)
  		if (!err)
  			err = mt7996_npu_hw_stop_once(dev, npu);
  	}

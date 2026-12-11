@@ -11,9 +11,11 @@ mt7996_tx_stats_show_phy().
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index d557f75..75d07eb 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
-@@ -657,6 +657,8 @@ mt7996_tx_stats_show_phy(struct seq_file
+@@ -759,6 +759,8 @@ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
  	} else {
  		seq_puts(file, "Tx PER: N/A\n");
  	}

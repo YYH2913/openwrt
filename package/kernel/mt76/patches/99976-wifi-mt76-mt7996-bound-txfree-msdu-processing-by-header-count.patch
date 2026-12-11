@@ -11,9 +11,11 @@ Check count < total in the inner loop as well.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index ffa04d5..2f0a446 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -1423,7 +1423,7 @@ next:
+@@ -1759,7 +1759,7 @@ next:
  			continue;
  		}
  

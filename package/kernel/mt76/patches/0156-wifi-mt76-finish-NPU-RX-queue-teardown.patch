@@ -26,9 +26,11 @@ Assisted-by: Codex:GPT-5.6-sol
  npu.c  | 108 ++++++++++++++++++++++++++++-----------------------------
  2 files changed, 55 insertions(+), 54 deletions(-)
 
+diff --git a/mt76.h b/mt76.h
+index 9ac8f83..d543350 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -260,6 +260,7 @@ struct mt76_queue {
+@@ -262,6 +262,7 @@ struct mt76_queue {
  	int npu_irq;
  	bool stopped;
  	bool blocked;
@@ -36,10 +38,12 @@ Assisted-by: Codex:GPT-5.6-sol
  	bool npu_irq_registered;
  
  	u8 buf_offset;
+diff --git a/npu.c b/npu.c
+index 8c2cf36..4be38ac 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -169,7 +169,8 @@ static int mt76_npu_rx_poll(struct napi_
- 
+@@ -181,7 +181,8 @@ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
+ 	}
  	mt76_npu_fill_rx_queue(dev, &dev->q_rx[qid]);
  out:
 -	if (done < budget && napi_complete(napi))
@@ -48,7 +52,7 @@ Assisted-by: Codex:GPT-5.6-sol
  		dev->drv->rx_poll_complete(dev, qid);
  
  	rcu_read_unlock();
-@@ -183,6 +184,7 @@ static irqreturn_t mt76_npu_irq_handler(
+@@ -195,6 +196,7 @@ static irqreturn_t mt76_npu_irq_handler(int irq, void *q_instance)
  	struct mt76_dev *dev = q->dev;
  	int qid = q - &dev->q_rx[0];
  	int index = qid - MT_RXQ_NPU0;
@@ -56,7 +60,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	struct airoha_npu *npu;
  	u32 status;
  
-@@ -193,14 +195,18 @@ static irqreturn_t mt76_npu_irq_handler(
+@@ -205,14 +207,18 @@ static irqreturn_t mt76_npu_irq_handler(int irq, void *q_instance)
  		goto out;
  
  	status = airoha_npu_wlan_get_irq_status(npu, index);
@@ -78,7 +82,7 @@ Assisted-by: Codex:GPT-5.6-sol
  }
  
  int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
-@@ -277,7 +283,7 @@ int mt76_npu_rx_queue_init(struct mt76_d
+@@ -289,7 +295,7 @@ int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q)
  	err = dev->queue_ops->alloc(dev, q, 0, size,
  				    MT76_NPU_RX_BUF_SIZE, 0);
  	if (err)
@@ -87,7 +91,7 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	name = devm_kasprintf(dev->dev, GFP_KERNEL, "mt76-npu.%d", index);
  	if (!name) {
-@@ -286,25 +292,34 @@ int mt76_npu_rx_queue_init(struct mt76_d
+@@ -298,25 +304,34 @@ int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q)
  	}
  
  	netif_napi_add(dev->napi_dev, &dev->napi[qid], mt76_npu_rx_poll);
@@ -129,7 +133,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	q->ndesc = 0;
  out:
  	mutex_unlock(&dev->mutex);
-@@ -315,8 +330,6 @@ EXPORT_SYMBOL_GPL(mt76_npu_rx_queue_init
+@@ -327,8 +342,6 @@ EXPORT_SYMBOL_GPL(mt76_npu_rx_queue_init);
  
  void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
  {
@@ -138,7 +142,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	struct airoha_npu *npu;
  	int i;
  
-@@ -324,53 +337,51 @@ void mt76_npu_rx_queues_deinit(struct mt
+@@ -336,53 +349,51 @@ void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
  	npu = rcu_dereference_protected(dev->mmio.npu,
  					lockdep_is_held(&dev->mutex));
  
@@ -171,10 +175,6 @@ Assisted-by: Codex:GPT-5.6-sol
 -
 -		if (!registered[i])
 -			continue;
--
--		devm_free_irq(dev->dev, irqs[i], q);
--		napi_synchronize(&dev->napi[MT_RXQ_NPU0 + i]);
--	}
 +		irq_registered = READ_ONCE(q->npu_irq_registered);
 +		napi_registered = READ_ONCE(q->npu_napi_registered);
 +		if (irq_registered) {
@@ -186,24 +186,27 @@ Assisted-by: Codex:GPT-5.6-sol
 +			}
 +		}
  
--	mutex_lock(&dev->mutex);
--	npu = rcu_dereference_protected(dev->mmio.npu,
--					lockdep_is_held(&dev->mutex));
--	for (i = 0; i < ARRAY_SIZE(registered); i++) {
--		struct mt76_queue *q = &dev->q_rx[MT_RXQ_NPU0 + i];
--		u32 status;
+-		devm_free_irq(dev->dev, irqs[i], q);
+-		napi_synchronize(&dev->napi[MT_RXQ_NPU0 + i]);
+-	}
 +		if (napi_registered) {
 +			napi_disable(&dev->napi[i]);
 +			netif_napi_del(&dev->napi[i]);
 +			WRITE_ONCE(q->npu_napi_registered, false);
 +		}
  
--		if (!registered[i])
--			continue;
+-	mutex_lock(&dev->mutex);
+-	npu = rcu_dereference_protected(dev->mmio.npu,
+-					lockdep_is_held(&dev->mutex));
+-	for (i = 0; i < ARRAY_SIZE(registered); i++) {
+-		struct mt76_queue *q = &dev->q_rx[MT_RXQ_NPU0 + i];
+-		u32 status;
 +		/* Drain any in-flight poll RCU section before the final IRQ mask. */
 +		if (irq_registered || napi_registered)
 +			synchronize_rcu();
-+
+ 
+-		if (!registered[i])
+-			continue;
 +		/* A poll already completing can race the first IRQ mask. */
 +		if (npu && (irq_registered || napi_registered)) {
 +			status = airoha_npu_wlan_get_irq_status(npu, index);
@@ -231,7 +234,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	}
  	mutex_unlock(&dev->mutex);
  }
-@@ -615,8 +626,6 @@ void mt76_npu_deinit(struct mt76_dev *de
+@@ -627,8 +638,6 @@ void mt76_npu_deinit(struct mt76_dev *dev)
  	mutex_unlock(&dev->mutex);
  	synchronize_rcu();
  

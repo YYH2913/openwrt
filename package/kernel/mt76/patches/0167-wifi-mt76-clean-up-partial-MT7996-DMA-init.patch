@@ -5,9 +5,11 @@ Track the DMA initialization stage and tolerate a missing TX NAPI or partially a
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-5.6-sol
+diff --git a/dma.c b/dma.c
+index ef75929..aee95a3 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -910,14 +910,18 @@ mt76_dma_alloc_queue(struct mt76_dev *de
+@@ -908,14 +908,18 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
  
  	q->desc = mt76_dma_alloc_coherent(dev, q->ndesc * size,
  					  &q->desc_dma, GFP_KERNEL);
@@ -28,7 +30,7 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	ret = mt76_create_page_pool(dev, q);
  	if (ret)
-@@ -1212,6 +1216,7 @@ mt76_dma_init(struct mt76_dev *dev,
+@@ -1210,6 +1214,7 @@ mt76_dma_init(struct mt76_dev *dev,
  	dev->tx_napi_dev = alloc_netdev_dummy(sizeof(struct mt76_dev *));
  	if (!dev->tx_napi_dev) {
  		free_netdev(dev->napi_dev);
@@ -36,7 +38,7 @@ Assisted-by: Codex:GPT-5.6-sol
  		return -ENOMEM;
  	}
  	priv = netdev_priv(dev->tx_napi_dev);
-@@ -1257,8 +1262,11 @@ void mt76_dma_cleanup(struct mt76_dev *d
+@@ -1255,8 +1260,11 @@ void mt76_dma_cleanup(struct mt76_dev *dev)
  	int i;
  
  	mt76_worker_disable(&dev->tx_worker);
@@ -50,7 +52,7 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	for (i = 0; i < ARRAY_SIZE(dev->phys); i++) {
  		struct mt76_phy *phy = dev->phys[i];
-@@ -1300,7 +1308,13 @@ void mt76_dma_cleanup(struct mt76_dev *d
+@@ -1298,7 +1306,13 @@ void mt76_dma_cleanup(struct mt76_dev *dev)
  
  	mt76_free_pending_txwi(dev);
  	mt76_free_pending_rxwi(dev);
@@ -66,9 +68,11 @@ Assisted-by: Codex:GPT-5.6-sol
 +	}
  }
  EXPORT_SYMBOL_GPL(mt76_dma_cleanup);
+diff --git a/mac80211.c b/mac80211.c
+index 207a366..c0b3e3f 100644
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -685,6 +685,7 @@ mt76_alloc_device(struct device *pdev, u
+@@ -747,6 +747,7 @@ mt76_alloc_device(struct device *pdev, unsigned int size,
  	dev->init_wiphy = NULL;
  	dev->drv = drv_ops;
  	dev->dma_dev = pdev;
@@ -76,9 +80,11 @@ Assisted-by: Codex:GPT-5.6-sol
  
  	phy = &dev->phy;
  	phy->dev = dev;
+diff --git a/mt76.h b/mt76.h
+index d8fb045..aacf54f 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -969,6 +969,7 @@ struct mt76_dev {
+@@ -1072,6 +1072,7 @@ struct mt76_dev {
  	spinlock_t rx_lock;
  	struct napi_struct napi[__MT_RXQ_MAX];
  	unsigned long napi_registered;
@@ -86,9 +92,11 @@ Assisted-by: Codex:GPT-5.6-sol
  	struct sk_buff_head rx_skb[__MT_RXQ_MAX];
  	struct tasklet_struct irq_tasklet;
  
+diff --git a/mt7996/dma.c b/mt7996/dma.c
+index 69ab060..ed5b532 100644
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -669,6 +669,7 @@ int mt7996_dma_init(struct mt7996_dev *d
+@@ -670,6 +670,7 @@ int mt7996_dma_init(struct mt7996_dev *dev)
  	u32 hif1_ofs = 0;
  	int ret;
  
@@ -96,27 +104,21 @@ Assisted-by: Codex:GPT-5.6-sol
  	mt7996_dma_config(dev);
  
  	mt76_dma_attach(&dev->mt76);
-@@ -950,6 +951,7 @@ int mt7996_dma_init(struct mt7996_dev *d
+@@ -947,6 +948,7 @@ int mt7996_dma_init(struct mt7996_dev *dev)
  
  	netif_napi_add_tx(dev->mt76.tx_napi_dev, &dev->mt76.tx_napi,
  			  mt7996_poll_tx);
 +	dev->mt76.tx_napi_registered = true;
  	napi_enable(&dev->mt76.tx_napi);
  
- 	mt7996_dma_enable(dev, false);
+ 	ret = mt7996_npu_rx_queues_init(dev);
+diff --git a/mt7996/init.c b/mt7996/init.c
+index e47a183..6298b72 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1309,6 +1309,7 @@ static int mt7996_init_hardware(struct m
- 	if (ret)
- 		return ret;
- 
-+	dev->dma_init_started = true;
- 	ret = mt7996_dma_init(dev);
- 	if (ret)
- 		return ret;
-@@ -1858,8 +1859,10 @@ void mt7996_cleanup_device(struct mt7996
- 	if (test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state))
- 		mt7996_mcu_exit(dev);
+@@ -1339,8 +1339,10 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
+ 	cancel_work_sync(&dev->cntdwn_work);
+ 	cancel_work_sync(&dev->rdd_resume_work);
  	mt7996_tx_token_put(dev);
 -	if (test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state)) {
 +	if (dev->dma_init_started ||
@@ -126,13 +128,23 @@ Assisted-by: Codex:GPT-5.6-sol
  		clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
  	}
  	if (mt7996_has_hwrro(dev) &&
+@@ -1372,6 +1374,7 @@ static int mt7996_init_hardware(struct mt7996_dev *dev)
+ 	if (ret)
+ 		return ret;
+ 
++	dev->dma_init_started = true;
+ 	ret = mt7996_dma_init(dev);
+ 	if (ret)
+ 		return ret;
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index fbd143f..65316fc 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -495,6 +495,7 @@ struct mt7996_dev {
- 		bool hw_init_done:1;
- 		bool restart:1;
+@@ -726,6 +726,7 @@ struct mt7996_dev {
+ 		bool hw_init_done;
+ 		bool restart;
  	} recovery;
 +	bool dma_init_started;
  
- 	/* protects coredump data */
- 	struct mutex dump_mutex;
+ 	struct {
+ 		atomic_t missed;

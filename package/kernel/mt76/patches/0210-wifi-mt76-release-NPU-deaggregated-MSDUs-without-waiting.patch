@@ -16,18 +16,20 @@ a different/closed sequence. Reset this state with the key. Other receive
 paths and NPU/PPE acceleration are retained.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mac80211.c b/mac80211.c
+index c0b3e3f..76f34ae 100644
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -934,6 +934,21 @@ static void mt76_rx_release_burst(struct
- {
+@@ -1018,6 +1018,21 @@ static void mt76_rx_release_burst(struct mt76_phy *phy, enum mt76_rxq_id q,
  	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
+ 	struct sk_buff *head = phy->rx_amsdu[q].head;
  
 +	/* NPU siblings can go straight to the PPE, so their last subframe
 +	 * need not reach the host. Each translated skb is already one MSDU.
 +	 */
 +	if (mt76_queue_is_npu_rx(&phy->dev->q_rx[q]) &&
 +	    (status->flag & RX_FLAG_8023)) {
-+		if (phy->rx_amsdu[q].head)
++		if (head)
 +			mt76_rx_release_amsdu(phy, q);
 +
 +		status->npu_deagg = 1;
@@ -37,20 +39,20 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +		return;
 +	}
 +
- 	if (phy->rx_amsdu[q].head &&
+ 	if (head &&
  	    (!status->amsdu || status->first_amsdu ||
- 	     status->seqno != phy->rx_amsdu[q].seqno))
-@@ -1316,6 +1331,49 @@ mt76_rx_convert(struct mt76_dev *dev, st
- 	*hw = mt76_phy_hw(dev, mstat.phy_idx);
+ 	     status->seqno != phy->rx_amsdu[q].seqno ||
+@@ -1457,6 +1472,48 @@ mt76_rx_group_pn(struct mt76_rx_status *status, int security_idx)
+ 	return group_pn->pn[status->key_id][security_idx];
  }
  
 +/* Called under rx_lock, before delivery or replay-counter updates. */
 +static bool
-+mt76_npu_check_amsdu(struct mt76_dev *dev, struct sk_buff *skb)
++mt76_npu_check_amsdu(struct sk_buff *skb)
 +{
 +	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
 +	u8 tid = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;
-+	struct mt76_wcid *wcid;
++	struct mt76_wcid *wcid = status->wcid;
 +	bool invalid;
 +
 +	if (!status->npu_deagg)
@@ -62,7 +64,6 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +
 +	if (!invalid)
 +		invalid = ether_addr_equal(skb->data, rfc1042_header);
-+	wcid = __mt76_wcid_ptr(dev, status->wcid_idx);
 +	if (!wcid)
 +		return !invalid;
 +
@@ -88,65 +89,88 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +}
 +
  static void
- mt76_check_ccmp_pn(struct mt76_dev *dev, struct sk_buff *skb)
+ mt76_rx_pn_gap_add(struct mt76_rx_pn_gap *gaps, int pos, u64 start, u64 end,
+ 		   u64 stamp)
+@@ -1562,7 +1619,7 @@ void mt76_check_ccmp_pn(struct sk_buff *skb)
  {
-@@ -1368,12 +1426,17 @@ skip_hdr_check:
- 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_key_pn[0]));
- 	ret = memcmp(status->iv, pn_wcid->rx_key_pn[security_idx],
- 		     sizeof(status->iv));
--	if (ret <= 0) {
-+	if (ret < 0 ||
-+	    (!ret && (!(status->flag & RX_FLAG_ALLOW_SAME_PN) ||
-+		      !status->amsdu || status->first_amsdu ||
-+		      status->seqno != pn_wcid->rx_key_seq[security_idx]))) {
+ 	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
+ 	struct mt76_rx_mgmt_pn *mgmt_pn = NULL;
+-	struct mt76_wcid *wcid = status->wcid;
++	struct mt76_wcid *wcid = status->wcid, *pn_wcid = NULL;
+ 	struct ieee80211_hdr *hdr;
+ 	int security_idx;
+ 	u8 *rx_pn;
+@@ -1616,7 +1673,7 @@ skip_hdr_check:
+ 	if (status->group) {
+ 		rx_pn = mt76_rx_group_pn(status, security_idx);
+ 	} else {
+-		struct mt76_wcid *pn_wcid = mt76_wcid_primary(wcid);
++		pn_wcid = mt76_wcid_primary(wcid);
+ 
+ 		rx_pn = pn_wcid->rx_key_pn[security_idx];
+ 		if (security_idx == IEEE80211_NUM_TIDS &&
+@@ -1630,7 +1687,10 @@ skip_hdr_check:
+ 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_group_pn->pn[0][0]));
+ 	ret = memcmp(status->iv, rx_pn, sizeof(status->iv));
+ 	if (ret <= 0 &&
+-	    !(mgmt_pn && mt76_rx_mgmt_pn_gap_take(mgmt_pn, status))) {
++	    !(mgmt_pn && mt76_rx_mgmt_pn_gap_take(mgmt_pn, status)) &&
++	    !(ret == 0 && pn_wcid && (status->flag & RX_FLAG_ALLOW_SAME_PN) &&
++	      status->amsdu && !status->first_amsdu &&
++	      status->seqno == pn_wcid->rx_key_seq[security_idx])) {
  		status->flag |= RX_FLAG_ONLY_MONITOR;
  		return;
  	}
- 
- 	memcpy(pn_wcid->rx_key_pn[security_idx], status->iv, sizeof(status->iv));
-+	pn_wcid->rx_key_seq[security_idx] =
-+		status->amsdu && !status->last_amsdu ? status->seqno : U16_MAX;
+@@ -1640,6 +1700,9 @@ skip_hdr_check:
+ 			mt76_rx_mgmt_pn_advance(mgmt_pn, status, rx_pn);
+ 		memcpy(rx_pn, status->iv, sizeof(status->iv));
+ 	}
++	if (pn_wcid)
++		pn_wcid->rx_key_seq[security_idx] =
++			status->amsdu && !status->last_amsdu ? status->seqno : U16_MAX;
  
  	if (status->flag & RX_FLAG_IV_STRIPPED)
  		status->flag |= RX_FLAG_PN_VALIDATED;
-@@ -1559,6 +1622,11 @@ void mt76_rx_complete(struct mt76_dev *d
- 	while ((skb = __skb_dequeue(frames)) != NULL) {
+@@ -1820,6 +1883,11 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
  		struct sk_buff *nskb = skb_shinfo(skb)->frag_list;
+ 		bool only_monitor;
  
-+		if (!mt76_npu_check_amsdu(dev, skb)) {
++		if (!mt76_npu_check_amsdu(skb)) {
 +			dev_kfree_skb(skb);
 +			continue;
 +		}
 +
- 		mt76_check_ccmp_pn(dev, skb);
- 		skb_shinfo(skb)->frag_list = NULL;
- 		mt76_rx_convert(dev, skb, &hw, &sta);
+ 		mt76_check_ccmp_pn(skb);
+ 		only_monitor = status->flag & RX_FLAG_ONLY_MONITOR;
+ 		if (only_monitor && (status->flag & RX_FLAG_8023)) {
+diff --git a/mt76.h b/mt76.h
+index aacf54f..b68f3c7 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -414,6 +414,9 @@ struct mt76_wcid {
- 
- 	u8 rx_check_pn;
+@@ -456,6 +456,9 @@ struct mt76_wcid {
  	u8 rx_key_pn[IEEE80211_NUM_TIDS + 1][6];
+ 	struct mt76_rx_mgmt_pn rx_mgmt_pn;
+ 	struct mt76_rx_group_pn *rx_group_pn;
 +	u16 rx_key_seq[IEEE80211_NUM_TIDS + 1];
 +	u16 rx_npu_bad_seq[IEEE80211_NUM_TIDS];
 +	u8 rx_npu_bad_pn[IEEE80211_NUM_TIDS][6];
  	u16 cipher;
+ 	u16 tx_inflight_limit;
  
- 	u32 tx_info;
-@@ -756,6 +759,7 @@ struct mt76_rx_status {
- 
+@@ -818,6 +821,7 @@ struct mt76_rx_status {
  	u8 phy_idx:2;
  	u8 aggr:1;
+ 	u8 no_flow_learn:1;
 +	u8 npu_deagg:1;
  	u8 qos_ctl;
  	u16 seqno;
  
-@@ -1597,6 +1601,8 @@ mt76_wcid_key_link_setup(struct mt76_wci
- 			 struct ieee80211_key_conf *key)
- {
- 	wcid->rx_check_pn = key && key->cipher == WLAN_CIPHER_SUITE_CCMP;
+@@ -1739,6 +1743,8 @@ mt76_wcid_key_link_setup(struct mt76_wcid *wcid,
+ 		return;
+ 
+ 	wcid->rx_check_pn = key && mt76_key_has_rx_pn(key);
 +	memset(wcid->rx_key_seq, 0xff, sizeof(wcid->rx_key_seq));
 +	memset(wcid->rx_npu_bad_seq, 0xff, sizeof(wcid->rx_npu_bad_seq));
  }
  
- void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
+ static inline void

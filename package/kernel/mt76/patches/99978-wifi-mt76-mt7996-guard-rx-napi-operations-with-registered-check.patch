@@ -13,9 +13,11 @@ already performed by mt76_for_each_q_rx().
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 2f0a446..dfe8fb0 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2321,12 +2321,14 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2698,12 +2698,14 @@ mt7996_mac_restart(struct mt7996_dev *dev, bool *stop_failed)
  	}
  
  	mt76_for_each_q_rx(mdev, i) {
@@ -32,7 +34,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  	napi_disable(&dev->mt76.tx_napi);
  
-@@ -2344,18 +2346,19 @@ mt7996_mac_restart(struct mt7996_dev *de
+@@ -2721,18 +2723,19 @@ mt7996_mac_restart(struct mt7996_dev *dev, bool *stop_failed)
  
  enable_napi:
  	mt76_for_each_q_rx(mdev, i) {
@@ -59,7 +61,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  	if (ret)
  		goto out;
-@@ -2471,6 +2474,9 @@ out:
+@@ -2861,6 +2864,9 @@ out:
  
  	if (!ret) {
  		mt76_for_each_q_rx(mdev, i) {
@@ -69,7 +71,17 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  			if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  			    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
  				continue;
-@@ -2704,6 +2710,9 @@ void mt7996_mac_reset_work(struct work_s
+@@ -3155,6 +3161,9 @@ mt7996_mac_reset_napi_enable(struct mt7996_dev *dev)
+ 	int i;
+ 
+ 	mt76_for_each_q_rx(&dev->mt76, i) {
++		if (!test_bit(i, &dev->mt76.napi_registered))
++			continue;
++
+ 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
+ 		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
+ 			continue;
+@@ -3290,6 +3299,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
  
  	mt76_worker_disable(&dev->mt76.tx_worker);
  	mt76_for_each_q_rx(&dev->mt76, i) {
@@ -79,19 +91,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
  			continue;
-@@ -2778,6 +2787,9 @@ out:
- 	}
- 
- 	mt76_for_each_q_rx(&dev->mt76, i) {
-+		if (!test_bit(i, &dev->mt76.napi_registered))
-+			continue;
-+
- 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
- 		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
- 			continue;
+diff --git a/mt7996/mmio.c b/mt7996/mmio.c
+index 449d3a2..1a0054f 100644
 --- a/mt7996/mmio.c
 +++ b/mt7996/mmio.c
-@@ -758,13 +758,16 @@ static void mt7996_irq_tasklet(struct ta
+@@ -774,13 +774,16 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
  		mtk_wed_device_irq_set_mask(wed_hif2, 0);
  		intr1 = mtk_wed_device_irq_get(wed_hif2,
  					       dev->mt76.mmio.irqmask);
@@ -111,7 +115,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  			napi_schedule(&dev->mt76.napi[MT_RXQ_BAND1_WA]);
  	}
  
-@@ -799,7 +802,8 @@ static void mt7996_irq_tasklet(struct ta
+@@ -815,7 +818,8 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
  		napi_schedule(&dev->mt76.tx_napi);
  
  	for (i = 0; i < __MT_RXQ_MAX; i++) {

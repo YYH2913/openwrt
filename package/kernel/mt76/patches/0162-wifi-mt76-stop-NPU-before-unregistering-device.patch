@@ -23,9 +23,18 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Origin: other
 Link: https://github.com/openwrt/mt76/commit/647d11bb17e059140aa390c98768baf66714a41f
 Forwarded: not-needed
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 5a3d33b..9e86421 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1848,14 +1848,14 @@ void mt7996_unregister_device(struct mt7
+@@ -1925,11 +1925,16 @@ stop_hw:
+ 
+ void mt7996_unregister_device(struct mt7996_dev *dev)
+ {
++	int err;
++
+ 	mt7996_set_hw_init_done(dev, false);
+ 	cancel_work_sync(&dev->dump_work);
  	cancel_work_sync(&dev->wed_rro.work);
  	cancel_work_sync(&dev->reset_work);
  	cancel_work_sync(&dev->rc_work);
@@ -35,17 +44,35 @@ Forwarded: not-needed
  	mt7996_unregister_phy(mt7996_phy3(dev));
  	mt7996_unregister_phy(mt7996_phy2(dev));
  	mt7996_unregister_thermal(&dev->phy);
- 	mt7996_coredump_unregister(dev);
- 	mt76_unregister_device(&dev->mt76);
--	err = mt7996_npu_hw_stop(dev);
--	if (err)
--		dev_warn(dev->mt76.dev, "failed to stop NPU: %d\n", err);
- 	mt76_npu_rx_queues_deinit(&dev->mt76);
- 	mt7996_wed_rro_free(dev);
- 	for (i = 0; i < ARRAY_SIZE(dev->mt76.napi); i++) {
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index d0d65f6..ba52999 100644
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -1425,6 +1425,7 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev);
+ int __mt7996_npu_hw_init(struct mt7996_dev *dev);
+ int mt7996_npu_hw_init(struct mt7996_dev *dev);
+ int mt7996_npu_hw_stop(struct mt7996_dev *dev);
++int mt7996_npu_hw_stop_teardown(struct mt7996_dev *dev);
+ int mt7996_npu_rx_queues_init(struct mt7996_dev *dev);
+ #else
+ static inline int __mt7996_npu_hw_init(struct mt7996_dev *dev)
+@@ -1442,6 +1443,11 @@ static inline int mt7996_npu_hw_stop(struct mt7996_dev *dev)
+ 	return 0;
+ }
+ 
++static inline int mt7996_npu_hw_stop_teardown(struct mt7996_dev *dev)
++{
++	return 0;
++}
++
+ static inline int mt7996_npu_rx_queues_init(struct mt7996_dev *dev)
+ {
+ 	return 0;
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index d5ee9fc..f068c46 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
-@@ -640,35 +640,48 @@ int mt7996_npu_hw_init(struct mt7996_dev
+@@ -642,35 +642,48 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
  	return err;
  }
  
@@ -102,7 +129,7 @@ Forwarded: not-needed
  {
  	struct airoha_npu *npu;
  	int err = 0;
-@@ -679,14 +692,24 @@ int mt7996_npu_hw_stop(struct mt7996_dev
+@@ -681,14 +694,24 @@ int mt7996_npu_hw_stop(struct mt7996_dev *dev)
  	if (!npu)
  		goto unlock;
  
@@ -130,25 +157,3 @@ Forwarded: not-needed
 +{
 +	return __mt7996_npu_hw_stop(dev, false);
 +}
---- a/mt7996/mt7996.h
-+++ b/mt7996/mt7996.h
-@@ -1072,6 +1072,7 @@ void mt7996_dma_rro_start(struct mt7996_
- int __mt7996_npu_hw_init(struct mt7996_dev *dev);
- int mt7996_npu_hw_init(struct mt7996_dev *dev);
- int mt7996_npu_hw_stop(struct mt7996_dev *dev);
-+int mt7996_npu_hw_stop_teardown(struct mt7996_dev *dev);
- int mt7996_npu_rx_queues_init(struct mt7996_dev *dev);
- #else
- static inline int __mt7996_npu_hw_init(struct mt7996_dev *dev)
-@@ -1088,6 +1089,11 @@ static inline int mt7996_npu_hw_stop(str
- {
- 	return 0;
- }
-+
-+static inline int mt7996_npu_hw_stop_teardown(struct mt7996_dev *dev)
-+{
-+	return 0;
-+}
- 
- static inline int mt7996_npu_rx_queues_init(struct mt7996_dev *dev)
- {

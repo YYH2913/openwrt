@@ -15,10 +15,10 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  1 file changed, 3 insertions(+)
 
 diff --git a/npu.c b/npu.c
-index 2bbc5e2..5e7697c 100644
+index 7318a08..9850df7 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -223,6 +223,9 @@ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
+@@ -188,6 +188,9 @@ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
  	struct airoha_npu *npu;
  	int done = 0;
  
@@ -28,6 +28,3 @@ index 2bbc5e2..5e7697c 100644
  	rcu_read_lock();
  
  	npu = rcu_dereference(dev->mmio.npu);
--- 
-2.43.0
-

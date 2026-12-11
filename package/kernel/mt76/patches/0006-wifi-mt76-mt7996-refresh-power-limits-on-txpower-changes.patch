@@ -21,10 +21,10 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  1 file changed, 56 insertions(+), 2 deletions(-)
 
 diff --git a/mt7996/main.c b/mt7996/main.c
-index 560fe30d..c32e7819 100644
+index 63ce196..aa123e6 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -736,7 +736,44 @@ static int mt7996_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+@@ -1204,7 +1204,44 @@ static int mt7996_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  
  static int mt7996_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
  {
@@ -69,8 +69,8 @@ index 560fe30d..c32e7819 100644
 +	return ret;
  }
  
- static int
-@@ -1025,9 +1062,24 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ static const u8 mq_to_aci[] = {
+@@ -1560,9 +1597,24 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  		mt7996_update_mu_group(hw, link, info);
  
  	if (changed & BSS_CHANGED_TXPOWER &&
@@ -95,6 +95,4 @@ index 560fe30d..c32e7819 100644
 +					    ret);
  	}
  
- out:
--- 
-2.43.0
+ 	if (changed & BSS_CHANGED_TX_BLOCKED) {

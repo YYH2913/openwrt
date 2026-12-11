@@ -20,9 +20,11 @@ any link of a VIF's stations is included.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/main.c b/mt7996/main.c
+index e5bc60d..08163f1 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -3063,20 +3063,36 @@ int mt7996_get_et_sset_count(struct ieee
+@@ -4325,20 +4325,26 @@ int mt7996_get_et_sset_count(struct ieee80211_hw *hw,
  	return 0;
  }
  
@@ -37,34 +39,22 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +	struct mt7996_ethtool_worker_info *info = wi_data;
  	struct mt7996_sta *msta = (struct mt7996_sta *)sta->drv_priv;
  	struct mt7996_sta_link *msta_link;
-+	unsigned long links = sta->valid_links;
-+	unsigned int link_id;
+ 	unsigned int link_id;
  
 -	if (msta->vif->deflink.mt76.idx != wi->idx)
 +	if (msta->vif != info->mvif)
  		return;
  
--	msta_link = mt7996_sta_link(msta, msta->deflink_id);
--	if (!msta_link)
-+	if (!links) {
-+		msta_link = mt7996_sta_link(msta, msta->deflink_id);
-+		if (msta_link)
+ 	for (link_id = 0; link_id < ARRAY_SIZE(msta->link); link_id++) {
+ 		msta_link = mt7996_sta_link(msta, link_id);
+ 		if (msta_link)
+-			mt76_ethtool_worker(wi, &msta_link->wcid.stats, true);
 +			mt76_ethtool_worker(&info->wi, &msta_link->wcid.stats,
 +					    true);
- 		return;
-+	}
- 
--	mt76_ethtool_worker(wi, &msta_link->wcid.stats, true);
-+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
-+		msta_link = mt7996_sta_link(msta, link_id);
-+		if (!msta_link)
-+			continue;
-+		mt76_ethtool_worker(&info->wi, &msta_link->wcid.stats, true);
-+	}
+ 	}
  }
  
- static
-@@ -3084,23 +3100,49 @@ void mt7996_get_et_stats(struct ieee8021
+@@ -4347,23 +4353,49 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
  			 struct ieee80211_vif *vif,
  			 struct ethtool_stats *stats, u64 *data)
  {
@@ -123,7 +113,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	data[ei++] = mib->tx_ampdu_cnt;
  	data[ei++] = mib->tx_stop_q_empty_cnt;
-@@ -3113,8 +3154,8 @@ void mt7996_get_et_stats(struct ieee8021
+@@ -4376,8 +4408,8 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
  
  	/* Tx ampdu stat */
  	for (i = 0; i < MT7996_TX_AGG_CNT_NUM - 1; i++)
@@ -134,7 +124,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* Tx Beamformer monitor */
  	data[ei++] = mib->tx_bf_ibf_ppdu_cnt;
-@@ -3158,18 +3199,18 @@ void mt7996_get_et_stats(struct ieee8021
+@@ -4421,18 +4453,18 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
  	data[ei++] = mib->rx_pfdrop_cnt;
  	data[ei++] = mib->rx_vec_queue_overflow_drop_cnt;
  	data[ei++] = mib->rx_ba_cnt;

@@ -20,9 +20,11 @@ or prove that PCIe Completion Timeouts are resolved.
 
 Fixes: 01575edfc36d ("wifi: mt76: mt7996: Add NPU support for MT7990 chipset")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/dma.c b/dma.c
+index eb2229e..f34e738 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -199,7 +199,8 @@ mt76_dma_read_dma_idx(struct mt76_queue
+@@ -199,7 +199,8 @@ mt76_dma_read_dma_idx(struct mt76_queue *q, int fallback)
  }
  
  static void
@@ -32,7 +34,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	if ((q->flags & MT_QFLAG_WED_RRO_EN) &&
  	    (!is_mt7992(dev) || !mt76_npu_device_active(dev)))
-@@ -209,17 +210,26 @@ mt76_dma_sync_idx(struct mt76_dev *dev,
+@@ -209,17 +210,26 @@ mt76_dma_sync_idx(struct mt76_dev *dev, struct mt76_queue *q)
  
  	if (mt76_queue_is_npu_tx(q)) {
  		writel(q->ndesc, &q->regs->ring_size);
@@ -63,7 +65,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	if (!q || !q->ndesc)
  		return;
-@@ -241,7 +251,15 @@ void mt76_dma_queue_reset(struct mt76_de
+@@ -241,7 +251,15 @@ void mt76_dma_queue_reset(struct mt76_dev *dev, struct mt76_queue *q,
  			Q_WRITE(q, cpu_idx, 0);
  		Q_WRITE(q, dma_idx, 0);
  	}
@@ -80,9 +82,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  }
  
  static int
+diff --git a/dma.h b/dma.h
+index 7694764..1cd94e1 100644
 --- a/dma.h
 +++ b/dma.h
-@@ -174,6 +174,8 @@ int mt76_dma_rx_fill(struct mt76_dev *de
+@@ -174,6 +174,8 @@ int mt76_dma_rx_fill(struct mt76_dev *dev, struct mt76_queue *q,
  		     bool allow_direct);
  void mt76_dma_queue_reset(struct mt76_dev *dev, struct mt76_queue *q,
  			  bool reset_idx);
@@ -91,9 +95,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  static inline void
  mt76_dma_reset_tx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+diff --git a/mt7996/dma.c b/mt7996/dma.c
+index 4a00df0..8de4b52 100644
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -1076,6 +1076,16 @@ void mt7996_dma_reset(struct mt7996_dev
+@@ -1102,6 +1102,16 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
  	mt76_for_each_q_rx(&dev->mt76, i) {
  		struct mt76_queue *q = &dev->mt76.q_rx[i];
  
@@ -110,9 +116,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
  			if (mt76_queue_is_wed_rro(q) ||
  			    mt76_queue_is_wed_tx_free(q)) {
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index b7c3e67..201fb8a 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2274,6 +2274,10 @@ static int
+@@ -2636,6 +2636,10 @@ static int
  mt7996_mac_restart(struct mt7996_dev *dev, bool *stop_failed)
  {
  	struct mt76_dev *mdev = &dev->mt76;
@@ -123,7 +131,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	struct mt7996_phy *phy;
  	int i, ret;
  
-@@ -2338,6 +2342,11 @@ enable_napi:
+@@ -2713,6 +2717,11 @@ enable_napi:
  			continue;
  
  		if (mdev->q_rx[i].ndesc) {
@@ -135,7 +143,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  			napi_enable(&dev->mt76.napi[i]);
  		}
  	}
-@@ -2364,6 +2373,14 @@ enable_napi:
+@@ -2739,6 +2748,14 @@ enable_napi:
  	if (ret)
  		goto out;
  
@@ -150,10 +158,10 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
  	    mt7996_has_hwrro(dev)) {
  		u32 wed_irq_mask = dev->mt76.mmio.irqmask |
-@@ -2402,9 +2419,11 @@ enable_napi:
- 	if (ret)
+@@ -2778,9 +2795,11 @@ enable_napi:
  		goto out;
  
+ 	mt7996_mcu_set_dup_wtbl(dev);
 -	ret = __mt7996_npu_hw_init(dev);
 -	if (ret)
 -		goto out;
@@ -165,7 +173,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	mt7996_for_each_phy(dev, phy) {
  		if (!test_bit(MT76_STATE_RUNNING, &phy->mt76->state))
-@@ -2422,6 +2441,12 @@ out:
+@@ -2810,6 +2829,12 @@ out:
  		mt76_npu_disable_irqs(mdev);
  	}
  
@@ -178,7 +186,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (ret) {
  		set_bit(MT76_MCU_RESET, &dev->mphy.state);
  	} else {
-@@ -2435,6 +2460,11 @@ out:
+@@ -2823,6 +2848,11 @@ out:
  			    mt76_queue_is_wed_rro(&mdev->q_rx[i]))
  				continue;
  
@@ -190,18 +198,29 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  			local_bh_disable();
  			napi_schedule(&dev->mt76.napi[i]);
  			local_bh_enable();
-@@ -2699,7 +2729,7 @@ void mt7996_mac_reset_work(struct work_s
+@@ -3142,7 +3172,7 @@ mt7996_mac_reset_napi_enable(struct mt7996_dev *dev)
+ static void
+ mt7996_mac_reset_l1_abort(struct mt7996_dev *dev)
+ {
+-	__mt7996_npu_hw_init(dev);
++	__mt7996_npu_hw_init(dev, false);
+ 	mt7996_mac_reset_napi_enable(dev);
+ 	mutex_unlock(&dev->mt76.mutex);
+ 	wiphy_unlock(mt76_hw(dev)->wiphy);
+@@ -3293,7 +3323,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
  				     MT_INT_TX_RX_DONE_EXT);
  	}
  
 -	ret = __mt7996_npu_hw_init(dev);
 +	ret = __mt7996_npu_hw_init(dev, false);
+ 	if (ret)
+ 		goto abort;
  
- out:
- 	if (!ret) {
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index f4e637d..c4eb761 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -1088,7 +1088,7 @@ int mt7996_dma_rro_init(struct mt7996_de
+@@ -1441,7 +1441,7 @@ int mt7996_dma_rro_init(struct mt7996_dev *dev);
  void mt7996_dma_rro_start(struct mt7996_dev *dev);
  
  #ifdef CONFIG_MT7996_NPU
@@ -210,7 +229,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  int __mt7996_npu_hw_stop(struct mt7996_dev *dev);
  int mt7996_npu_hw_init(struct mt7996_dev *dev);
  int mt7996_npu_hw_stop(struct mt7996_dev *dev);
-@@ -1100,7 +1100,7 @@ static inline int __mt7996_npu_hw_stop(s
+@@ -1453,7 +1453,7 @@ static inline int __mt7996_npu_hw_stop(struct mt7996_dev *dev)
  	return 0;
  }
  
@@ -219,6 +238,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	return 0;
  }
+diff --git a/mt7996/npu.c b/mt7996/npu.c
+index 961362f..d229a2c 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
 @@ -8,6 +8,7 @@
@@ -229,7 +250,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  static int mt7992_npu_txrx_offload_init(struct mt7996_dev *dev,
  					struct airoha_npu *npu)
-@@ -275,7 +276,20 @@ static int mt7992_npu_rxd_init(struct mt
+@@ -277,7 +278,20 @@ static int mt7992_npu_rxd_init(struct mt7996_dev *dev, struct airoha_npu *npu)
  	return 0;
  }
  
@@ -251,7 +272,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	u32 val;
  	int err;
-@@ -287,7 +301,7 @@ static int mt7996_npu_rxd_init(struct mt
+@@ -289,7 +303,7 @@ static int mt7996_npu_rxd_init(struct mt7996_dev *dev, struct airoha_npu *npu)
  			 "failed retrieving NPU wlan rx ring0 addr\n");
  		return err;
  	}
@@ -260,7 +281,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	err = mt76_npu_get_msg(npu, 2, WLAN_FUNC_GET_WAIT_RXDESC_BASE,
  			       &val, GFP_KERNEL);
-@@ -296,7 +310,7 @@ static int mt7996_npu_rxd_init(struct mt
+@@ -298,7 +312,7 @@ static int mt7996_npu_rxd_init(struct mt7996_dev *dev, struct airoha_npu *npu)
  			 "failed retrieving NPU wlan rx ring2 addr\n");
  		return err;
  	}
@@ -269,7 +290,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* msdu pg ring */
  	err = mt76_npu_get_msg(npu, 10, WLAN_FUNC_GET_WAIT_RXDESC_BASE,
-@@ -306,7 +320,7 @@ static int mt7996_npu_rxd_init(struct mt
+@@ -308,7 +322,7 @@ static int mt7996_npu_rxd_init(struct mt7996_dev *dev, struct airoha_npu *npu)
  			 "failed retrieving NPU wlan msdu pg ring addr\n");
  		return err;
  	}
@@ -278,7 +299,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	err = mt76_npu_get_msg(npu, 11, WLAN_FUNC_GET_WAIT_RXDESC_BASE,
  			       &val, GFP_KERNEL);
-@@ -315,7 +329,7 @@ static int mt7996_npu_rxd_init(struct mt
+@@ -317,7 +331,7 @@ static int mt7996_npu_rxd_init(struct mt7996_dev *dev, struct airoha_npu *npu)
  			 "failed retrieving NPU wlan msdu pg ring addr\n");
  		return err;
  	}
@@ -287,7 +308,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	err = mt76_npu_get_msg(npu, 12, WLAN_FUNC_GET_WAIT_RXDESC_BASE,
  			       &val, GFP_KERNEL);
-@@ -324,7 +338,7 @@ static int mt7996_npu_rxd_init(struct mt
+@@ -326,7 +340,7 @@ static int mt7996_npu_rxd_init(struct mt7996_dev *dev, struct airoha_npu *npu)
  			 "failed retrieving NPU wlan msdu pg ring addr\n");
  		return err;
  	}
@@ -296,7 +317,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* ind_cmd ring */
  	err = mt76_npu_get_msg(npu, 8, WLAN_FUNC_GET_WAIT_RXDESC_BASE,
-@@ -334,7 +348,7 @@ static int mt7996_npu_rxd_init(struct mt
+@@ -336,7 +350,7 @@ static int mt7996_npu_rxd_init(struct mt7996_dev *dev, struct airoha_npu *npu)
  			 "failed retrieving NPU wlan ind_cmd ring addr\n");
  		return err;
  	}
@@ -305,7 +326,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	return 0;
  }
-@@ -515,7 +529,7 @@ int mt7996_npu_rx_queues_init(struct mt7
+@@ -517,7 +531,7 @@ int mt7996_npu_rx_queues_init(struct mt7996_dev *dev)
  }
  
  static int mt7996_npu_hw_init_once(struct mt7996_dev *dev,
@@ -314,7 +335,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	int i, err;
  
-@@ -524,7 +538,7 @@ static int mt7996_npu_hw_init_once(struc
+@@ -526,7 +540,7 @@ static int mt7996_npu_hw_init_once(struct mt7996_dev *dev,
  		return err;
  
  	if (is_mt7996(&dev->mt76))
@@ -323,7 +344,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	else
  		err = mt7992_npu_rxd_init(dev, npu);
  
-@@ -580,7 +594,7 @@ static int mt7996_npu_prepare_retry(stru
+@@ -582,7 +596,7 @@ static int mt7996_npu_prepare_retry(struct mt7996_dev *dev,
  	return err;
  }
  
@@ -332,7 +353,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	struct airoha_npu *npu;
  	int err;
-@@ -589,7 +603,12 @@ int __mt7996_npu_hw_init(struct mt7996_d
+@@ -591,7 +605,12 @@ int __mt7996_npu_hw_init(struct mt7996_dev *dev)
  	if (!npu)
  		return 0;
  
@@ -346,7 +367,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (err != -ETIMEDOUT && err != -EAGAIN)
  		return err;
  
-@@ -598,7 +617,7 @@ int __mt7996_npu_hw_init(struct mt7996_d
+@@ -600,7 +619,7 @@ int __mt7996_npu_hw_init(struct mt7996_dev *dev)
  	if (err)
  		return err;
  
@@ -355,7 +376,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (err)
  		dev_err(dev->mt76.dev,
  			"NPU hardware initialization retry failed: %d\n", err);
-@@ -638,7 +657,7 @@ int mt7996_npu_hw_init(struct mt7996_dev
+@@ -640,7 +659,7 @@ int mt7996_npu_hw_init(struct mt7996_dev *dev)
  	}
  
  	mutex_lock(&dev->mt76.mutex);

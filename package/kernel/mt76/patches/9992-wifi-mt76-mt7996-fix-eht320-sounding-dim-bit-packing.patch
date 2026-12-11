@@ -14,9 +14,11 @@ CAP3 bit by 2 in mt7996_mcu_sta_bfer_eht().
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 36c123d..acec94d 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1836,6 +1836,12 @@ mt7996_init_eht_caps(struct mt7996_phy *
+@@ -1909,6 +1909,12 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
  				       IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_160MHZ_MASK);
  	}
  
@@ -29,7 +31,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	if (band == NL80211_BAND_6GHZ) {
  		eht_cap_elem->phy_cap_info[0] |=
  			IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ;
-@@ -1845,16 +1851,13 @@ mt7996_init_eht_caps(struct mt7996_phy *
+@@ -1918,16 +1924,13 @@ mt7996_init_eht_caps(struct mt7996_phy *phy, enum nl80211_band band,
  				       IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_320MHZ_MASK);
  
  		eht_cap_elem->phy_cap_info[2] |=
@@ -50,9 +52,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	eht_cap_elem->phy_cap_info[4] =
  		IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI |
  		u8_encode_bits(min_t(int, sts - 1, 2),
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index 3a242be..1c04515 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -2434,7 +2434,7 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211
+@@ -3963,7 +3963,7 @@ mt7996_mcu_sta_bfer_eht(struct ieee80211_link_sta *link_sta,
  
  		snd_dim = EHT_PHY(CAP2_SOUNDING_DIM_320MHZ_MASK, ve->phy_cap_info[2]) +
  			  (EHT_PHY(CAP3_SOUNDING_DIM_320MHZ_MASK,

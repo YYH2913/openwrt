@@ -16,9 +16,11 @@ dev->tx_amsdu[] in mt7996_get_et_stats().
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/debugfs.c b/mt7996/debugfs.c
+index 75d07eb..2845265 100644
 --- a/mt7996/debugfs.c
 +++ b/mt7996/debugfs.c
-@@ -640,9 +640,8 @@ mt7996_tx_stats_show_phy(struct seq_file
+@@ -742,9 +742,8 @@ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
  {
  	struct mt76_mib_stats *mib = &phy->mib;
  	u64 attempts, success;
@@ -29,7 +31,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt7996_ampdu_stat_read_phy(phy, file);
  
  	attempts = mib->tx_mpdu_attempts_cnt;
-@@ -661,19 +660,6 @@ mt7996_tx_stats_show_phy(struct seq_file
+@@ -763,19 +762,6 @@ mt7996_tx_stats_show_phy(struct seq_file *file, struct mt7996_phy *phy)
  		   mib->rts_cnt, mib->rts_retries_cnt, mib->ack_fail_cnt);
  
  	mt7996_txbf_stat_read_phy(phy, file);
@@ -49,7 +51,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  }
  
  static int
-@@ -681,6 +667,7 @@ mt7996_tx_stats_show(struct seq_file *fi
+@@ -783,6 +769,7 @@ mt7996_tx_stats_show(struct seq_file *file, void *data)
  {
  	struct mt7996_dev *dev = file->private;
  	struct mt7996_phy *phy = &dev->phy;
@@ -57,7 +59,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	mutex_lock(&dev->mt76.mutex);
  
-@@ -692,6 +679,20 @@ mt7996_tx_stats_show(struct seq_file *fi
+@@ -794,6 +781,20 @@ mt7996_tx_stats_show(struct seq_file *file, void *data)
  	if (phy)
  		mt7996_tx_stats_show_phy(file, phy);
  
@@ -78,9 +80,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mutex_unlock(&dev->mt76.mutex);
  
  	return 0;
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index eed58ae..61c189c 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -3011,7 +3011,22 @@ unlock:
+@@ -3577,7 +3577,22 @@ unlock:
  	spin_unlock_irqrestore(&dev->recovery_lock, flags);
  }
  
@@ -104,7 +108,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  {
  	struct mt76_mib_stats *mib = &phy->mib;
  	struct mt7996_dev *dev = phy->dev;
-@@ -3124,12 +3139,6 @@ void mt7996_mac_update_stats(struct mt79
+@@ -3690,12 +3705,6 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
  	cnt = mt76_rr(dev, MT_MIB_BSCR17(band_idx));
  	mib->tx_bf_fb_cpl_cnt += cnt;
  
@@ -117,7 +121,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	/* rts count */
  	cnt = mt76_rr(dev, MT_MIB_BTSCR5(band_idx));
  	mib->rts_cnt += cnt;
-@@ -3152,6 +3161,12 @@ void mt7996_mac_update_stats(struct mt79
+@@ -3718,6 +3727,12 @@ void mt7996_mac_update_stats(struct mt7996_phy *phy)
  	}
  }
  
@@ -130,9 +134,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  void mt7996_mac_sta_rc_work(struct work_struct *work)
  {
  	struct mt7996_dev *dev = container_of(work, struct mt7996_dev, rc_work);
+diff --git a/mt7996/main.c b/mt7996/main.c
+index c0bdd24..e5bc60d 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -3141,8 +3141,8 @@ void mt7996_get_et_stats(struct ieee8021
+@@ -4404,8 +4404,8 @@ void mt7996_get_et_stats(struct ieee80211_hw *hw,
  	data[ei++] = mib->tx_su_acked_mpdu_cnt;
  
  	/* Tx amsdu info (pack-count histogram) */
@@ -143,9 +149,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	/* rx counters */
  	data[ei++] = mib->rx_fifo_full_cnt;
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 9764b9b..ba42d4d 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -620,6 +620,9 @@ struct mt7996_dev {
+@@ -850,6 +850,9 @@ struct mt7996_dev {
  		bool ready;
  		bool active;
  	} agg_pdr[__MT_MAX_BAND];
@@ -155,10 +163,10 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  };
  
  #define MT7996_MAX_PPDU_US_MIN		200
-@@ -1061,6 +1064,8 @@ void mt7996_mac_work(struct work_struct
- void mt7996_mac_reset_work(struct work_struct *work);
- void mt7996_mac_dump_work(struct work_struct *work);
- void mt7996_mac_sta_rc_work(struct work_struct *work);
+@@ -1383,6 +1386,8 @@ void mt7996_mac_sta_rc_work(struct work_struct *work);
+ void mt7996_mac_sta_ps_update(struct mt7996_dev *dev, struct mt7996_sta *msta);
+ void mt7996_mac_sta_ps_set(struct mt7996_dev *dev, struct mt76_wcid *wcid,
+ 			   bool ps);
 +void mt7996_mac_update_amsdu_stats(struct mt7996_dev *dev);
 +void mt7996_mac_update_band_stats(struct mt7996_phy *phy);
  void mt7996_mac_update_stats(struct mt7996_phy *phy);

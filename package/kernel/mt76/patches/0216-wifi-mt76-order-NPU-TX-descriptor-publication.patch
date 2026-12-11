@@ -13,9 +13,11 @@ queue bookkeeping and DMA mappings remain the same.
 
 Fixes: 141a81557070 ("wifi: mt76: Introduce the NPU generic layer")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/npu.c b/npu.c
+index 7906ac6..85456ae 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -313,14 +313,20 @@
+@@ -274,14 +274,20 @@ int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
  {
  	u16 txwi_len = min_t(u16, phy->dev->drv->txwi_size, NPU_TXWI_LEN);
  	struct airoha_npu_tx_dma_desc *desc = (void *)q->desc;

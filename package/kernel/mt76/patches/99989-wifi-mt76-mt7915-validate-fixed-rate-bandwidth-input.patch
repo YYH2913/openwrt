@@ -15,9 +15,12 @@ behavior.
 Fixes: 9a93364d6595 ("mt76: mt7915: rework debugfs fixed-rate knob")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7915/debugfs.c b/mt7915/debugfs.c
+index 14a800b..90a83bd 100644
 --- a/mt7915/debugfs.c
 +++ b/mt7915/debugfs.c
-@@ -1421,8 +1421,8 @@ static ssize_t mt7915_sta_fixed_rate_set
+@@ -1376,9 +1376,9 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
+ 	struct mt7915_dev *dev = msta->vif->phy->dev;
  	struct ieee80211_vif *vif;
  	struct sta_phy phy = {};
 -	char buf[100];
@@ -28,7 +31,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	u8 i, gi, he_ltf;
  
  	if (count >= sizeof(buf))
-@@ -1446,8 +1446,8 @@ static ssize_t mt7915_sta_fixed_rate_set
+@@ -1401,8 +1401,8 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
  	 * stbc - off: 0, on: 1
  	 * he_ltf - 1xltf: 0, 2xltf: 1, 4xltf: 2
  	 */
@@ -39,7 +42,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		   &phy.ldpc, &phy.stbc, &he_ltf) != 8) {
  		dev_warn(dev->mt76.dev,
  			 "format: Mode BW NSS MCS (HE)GI LDPC STBC HE_LTF\n");
-@@ -1455,6 +1455,10 @@ static ssize_t mt7915_sta_fixed_rate_set
+@@ -1410,6 +1410,10 @@ static ssize_t mt7915_sta_fixed_rate_set(struct file *file,
  		goto out;
  	}
  

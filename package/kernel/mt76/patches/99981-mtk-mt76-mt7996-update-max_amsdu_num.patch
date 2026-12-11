@@ -11,10 +11,10 @@ Signed-off-by: Shayne Chen <shayne.chen@mediatek.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/mt7996/mcu.c b/mt7996/mcu.c
-index d949b0378..dc8015b32 100644
+index c3de912..a93511f 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -1624,7 +1624,7 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
+@@ -3579,7 +3579,7 @@ mt7996_mcu_sta_amsdu_tlv(struct mt7996_dev *dev, struct sk_buff *skb,
  
  	tlv = mt76_connac_mcu_add_tlv(skb, STA_REC_HW_AMSDU, sizeof(*amsdu));
  	amsdu = (struct sta_rec_amsdu *)tlv;
@@ -23,6 +23,3 @@ index d949b0378..dc8015b32 100644
  	amsdu->amsdu_en = true;
  	msta_link->wcid.amsdu = true;
  
--- 
-2.45.2
-

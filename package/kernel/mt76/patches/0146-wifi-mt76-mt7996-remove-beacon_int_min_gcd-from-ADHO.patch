@@ -34,7 +34,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  1 file changed, 2 deletions(-)
 
 diff --git a/mt7996/init.c b/mt7996/init.c
-index 70902395bc96..fb635a092584 100644
+index 592ac10..469a7ef 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
 @@ -34,7 +34,6 @@ static const struct ieee80211_iface_combination if_comb_global = {
@@ -53,6 +53,3 @@ index 70902395bc96..fb635a092584 100644
  };
  
  static const struct ieee80211_iface_limit if_limits[] = {
--- 
-2.43.0
-

@@ -24,10 +24,10 @@ Assisted-by: Codex:GPT-5.6-sol
  2 files changed, 50 insertions(+), 6 deletions(-)
 
 diff --git a/mt7996/npu.c b/mt7996/npu.c
-index b8006b8..d51b723 100644
+index 3c65c3a..588ac3e 100644
 --- a/mt7996/npu.c
 +++ b/mt7996/npu.c
-@@ -513,15 +513,11 @@ int mt7996_npu_rx_queues_init(struct mt7996_dev *dev)
+@@ -515,15 +515,11 @@ int mt7996_npu_rx_queues_init(struct mt7996_dev *dev)
  				      &dev->mt76.q_rx[MT_RXQ_NPU1]);
  }
  
@@ -45,7 +45,7 @@ index b8006b8..d51b723 100644
  	err = mt7996_npu_offload_init(dev, npu);
  	if (err)
  		return err;
-@@ -556,6 +552,37 @@ int __mt7996_npu_hw_init(struct mt7996_dev *dev)
+@@ -558,6 +554,37 @@ int __mt7996_npu_hw_init(struct mt7996_dev *dev)
  	return 0;
  }
  
@@ -84,10 +84,10 @@ index b8006b8..d51b723 100644
  {
  	int i, err;
 diff --git a/npu.c b/npu.c
-index dd954df..b36e299 100644
+index c516935..1e315e2 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -468,6 +468,23 @@ int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type)
+@@ -480,6 +480,23 @@ int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type)
  	}
  
  	err = airoha_npu_wlan_init_reserved_memory(npu);
@@ -111,6 +111,3 @@ index dd954df..b36e299 100644
  	if (err)
  		goto error_ppe_put;
  
--- 
-2.43.0
-

@@ -25,9 +25,11 @@ disabled NAPI hangs indefinitely.
 Fixes: 332bbe9b2784 ("wifi: mt76: Disable napi when removing device")
 Assisted-by: Codex:GPT-5.6-sol
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/dma.c b/dma.c
+index 6be8811..ef75929 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -1180,8 +1180,11 @@ static void
+@@ -1182,8 +1182,11 @@ static void
  mt76_dma_rx_queue_init(struct mt76_dev *dev, enum mt76_rxq_id qid,
  		       int (*poll)(struct napi_struct *napi, int budget))
  {
@@ -40,7 +42,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	napi_enable(&dev->napi[qid]);
  }
  
-@@ -1267,13 +1270,22 @@ void mt76_dma_cleanup(struct mt76_dev *d
+@@ -1269,14 +1272,22 @@ void mt76_dma_cleanup(struct mt76_dev *dev)
  	for (i = 0; i < ARRAY_SIZE(dev->q_mcu); i++)
  		mt76_dma_tx_cleanup(dev, dev->q_mcu[i], true);
  
@@ -49,7 +51,8 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		struct mt76_queue *q = &dev->q_rx[i];
 +		bool napi_registered = test_bit(i, &dev->napi_registered);
  
--		netif_napi_del(&dev->napi[i]);
+-		if (dev->napi[i].dev)
+-			netif_napi_del(&dev->napi[i]);
 -		mt76_dma_rx_cleanup(dev, q);
 +		if (q->ndesc)
 +			mt76_dma_rx_cleanup(dev, q);
@@ -67,9 +70,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  
  	if (mtk_wed_device_active(&dev->mmio.wed))
+diff --git a/mt76.h b/mt76.h
+index f570aa8..d8fb045 100644
 --- a/mt76.h
 +++ b/mt76.h
-@@ -260,7 +260,6 @@ struct mt76_queue {
+@@ -262,7 +262,6 @@ struct mt76_queue {
  	int npu_irq;
  	bool stopped;
  	bool blocked;
@@ -77,7 +82,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	bool npu_irq_registered;
  
  	u8 buf_offset;
-@@ -973,6 +972,7 @@ struct mt76_dev {
+@@ -1072,6 +1071,7 @@ struct mt76_dev {
  	struct net_device *tx_napi_dev;
  	spinlock_t rx_lock;
  	struct napi_struct napi[__MT_RXQ_MAX];
@@ -85,9 +90,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	struct sk_buff_head rx_skb[__MT_RXQ_MAX];
  	struct tasklet_struct irq_tasklet;
  
+diff --git a/npu.c b/npu.c
+index 6a2c9a1..aee1669 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -325,7 +325,7 @@ int mt76_npu_rx_queue_init(struct mt76_d
+@@ -319,7 +319,7 @@ int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q)
  	}
  
  	netif_napi_add(dev->napi_dev, &dev->napi[qid], mt76_npu_rx_poll);
@@ -96,7 +103,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	mt76_npu_fill_rx_queue(dev, q);
  	napi_enable(&dev->napi[qid]);
  
-@@ -342,16 +342,17 @@ int mt76_npu_rx_queue_init(struct mt76_d
+@@ -336,16 +336,17 @@ int mt76_npu_rx_queue_init(struct mt76_dev *dev, struct mt76_queue *q)
  	goto out;
  
  error_queue:
@@ -118,7 +125,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	q->npu_irq = -1;
  	q->ndesc = 0;
  out:
-@@ -377,7 +378,7 @@ void mt76_npu_rx_queues_deinit(struct mt
+@@ -371,7 +372,7 @@ void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
  		u32 status;
  
  		irq_registered = READ_ONCE(q->npu_irq_registered);
@@ -127,7 +134,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		if (irq_registered) {
  			WRITE_ONCE(q->npu_irq_registered, false);
  			if (npu) {
-@@ -389,8 +390,6 @@ void mt76_npu_rx_queues_deinit(struct mt
+@@ -383,8 +384,6 @@ void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
  
  		if (napi_registered) {
  			napi_disable(&dev->napi[i]);
@@ -136,7 +143,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		}
  
  		/* Drain any in-flight poll RCU section before the final IRQ mask. */
-@@ -414,6 +413,10 @@ void mt76_npu_rx_queues_deinit(struct mt
+@@ -408,6 +407,10 @@ void mt76_npu_rx_queues_deinit(struct mt76_dev *dev)
  			page_pool_destroy(q->page_pool);
  			q->page_pool = NULL;
  		}

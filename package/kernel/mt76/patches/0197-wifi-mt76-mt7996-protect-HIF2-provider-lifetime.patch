@@ -16,9 +16,11 @@ after consumer cleanup. Do not change HIF identification or runtime PM.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-5.6-sol
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index 5ba06e1..e36f11b 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -29,8 +29,9 @@
+@@ -29,8 +29,9 @@ static const struct pci_device_id mt7996_hif_device_table[] = {
  	{ },
  };
  
@@ -29,7 +31,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	struct mt7996_hif *hif;
  	u32 val;
  
-@@ -42,15 +43,13 @@
+@@ -42,15 +43,13 @@ static struct mt7996_hif *mt7996_pci_get_hif2(u32 idx)
  		if (val != idx)
  			continue;
  
@@ -48,7 +50,7 @@ Assisted-by: Codex:GPT-5.6-sol
  }
  
  static void mt7996_put_hif2(struct mt7996_hif *hif)
-@@ -59,11 +58,15 @@
+@@ -59,11 +58,15 @@ static void mt7996_put_hif2(struct mt7996_hif *hif)
  		return;
  
  	put_device(hif->dev);
@@ -64,7 +66,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	u32 idx;
  
  	spin_lock_bh(&hif_lock);
-@@ -82,7 +85,46 @@
+@@ -82,7 +85,46 @@ static struct mt7996_hif *mt7996_pci_init_hif2(struct pci_dev *pdev)
  	writel(idx | MT_PCIE_RECOG_ID_SEM,
  	       pcim_iomap_table(pdev)[0] + MT_PCIE_RECOG_ID);
  
@@ -112,7 +114,7 @@ Assisted-by: Codex:GPT-5.6-sol
  }
  
  static int mt7996_pci_hif2_probe(struct pci_dev *pdev)
-@@ -151,6 +193,10 @@
+@@ -151,6 +193,10 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  	mdev->tx_napi_registered = false;
  	mt7996_wfsys_reset(dev);
  	hif2 = mt7996_pci_init_hif2(pdev);
@@ -123,7 +125,7 @@ Assisted-by: Codex:GPT-5.6-sol
  	dev->hif2 = hif2;
  
  	mt76_npu_init(mdev, pci_resource_start(pdev, 0),
-@@ -286,9 +332,10 @@
+@@ -286,9 +332,10 @@ static void mt7996_pci_shutdown(struct pci_dev *pdev)
  	if (dev->hif2)
  		hif2_dev = pci_dev_get(to_pci_dev(dev->hif2->dev));
  

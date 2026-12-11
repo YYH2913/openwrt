@@ -12,9 +12,11 @@ Leave subtype parsing and existing dispatch/ownership rules unchanged.
 
 Fixes: 98686cd21624 ("wifi: mt76: mt7996: add driver for MediaTek Wi-Fi 7 (802.11be) devices")
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 14215cc..ad5092f 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -1521,9 +1521,13 @@
+@@ -1813,9 +1813,13 @@ bool mt7996_rx_check(struct mt76_dev *mdev, void *data, int len)
  {
  	struct mt7996_dev *dev = container_of(mdev, struct mt7996_dev, mt76);
  	__le32 *rxd = (__le32 *)data;
@@ -29,12 +31,12 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	type = le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE);
  	if (type != PKT_TYPE_NORMAL) {
  		u32 sw_type = le32_get_bits(rxd[0], MT_RXD0_SW_PKT_TYPE_MASK);
-@@ -1553,10 +1557,16 @@
+@@ -1845,10 +1849,16 @@ void mt7996_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
  			 struct sk_buff *skb, u32 *info)
  {
  	struct mt7996_dev *dev = container_of(mdev, struct mt7996_dev, mt76);
 -	__le32 *rxd = (__le32 *)skb->data;
--	__le32 *end = (__le32 *)&skb->data[skb->len];
+-	__le32 *end = (__le32 *)&skb->data[skb_headlen(skb)];
 +	__le32 *rxd, *end;
  	enum rx_pkt_type type;
  
@@ -44,7 +46,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 +	}
 +
 +	rxd = (__le32 *)skb->data;
-+	end = (__le32 *)&skb->data[skb->len];
++	end = (__le32 *)&skb->data[skb_headlen(skb)];
  	type = le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE);
  	if (type != PKT_TYPE_NORMAL) {
  		u32 sw_type = le32_get_bits(rxd[0], MT_RXD0_SW_PKT_TYPE_MASK);

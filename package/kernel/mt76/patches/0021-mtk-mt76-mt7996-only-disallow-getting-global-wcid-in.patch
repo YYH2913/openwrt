@@ -23,10 +23,10 @@ Signed-off-by: Michael-CY Lee <michael-cy.lee@mediatek.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/mt7996/mac.c b/mt7996/mac.c
-index 17742209c..13d4bd0c6 100644
+index c916310..bd5586f 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -23,7 +23,7 @@ static struct mt76_wcid *mt7996_rx_get_wcid(struct mt7996_dev *dev,
+@@ -22,7 +22,7 @@ static struct mt76_wcid *mt7996_rx_get_wcid(struct mt7996_dev *dev,
  	int i;
  
  	wcid = mt76_wcid_ptr(dev, idx);
@@ -35,6 +35,3 @@ index 17742209c..13d4bd0c6 100644
  		return NULL;
  
  	if (!mt7996_band_valid(dev, band_idx))
--- 
-2.45.2
-

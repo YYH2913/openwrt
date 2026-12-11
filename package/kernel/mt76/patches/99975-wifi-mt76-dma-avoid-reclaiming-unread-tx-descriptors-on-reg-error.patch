@@ -14,9 +14,11 @@ regmap_read() fails.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/dma.c b/dma.c
+index 391b49e..ddac28b 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -450,7 +450,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev
+@@ -450,7 +450,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
  	if (flush)
  		last = -1;
  	else
@@ -25,7 +27,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	while (q->queued > 0 && q->tail != last) {
  		mt76_dma_tx_cleanup_idx(dev, q, q->tail, &entry);
-@@ -463,7 +463,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev
+@@ -463,7 +463,7 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
  		}
  
  		if (!flush && q->tail == last)
@@ -34,9 +36,11 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	}
  	spin_unlock_bh(&q->cleanup_lock);
  
+diff --git a/dma.h b/dma.h
+index 1cd94e1..922a5b6 100644
 --- a/dma.h
 +++ b/dma.h
-@@ -62,11 +62,10 @@ mt76_dma_handle_read(struct mt76_queue *
+@@ -62,11 +62,10 @@ mt76_dma_handle_read(struct mt76_queue *q, u32 offset, u32 *val)
  	if (q->flags & MT_QFLAG_NPU) {
  		struct airoha_npu *npu;
  

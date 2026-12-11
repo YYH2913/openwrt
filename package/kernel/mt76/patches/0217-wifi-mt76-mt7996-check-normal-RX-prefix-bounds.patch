@@ -14,18 +14,12 @@ the required prefix. Leave packet transformations and security decisions
 unchanged for complete packets.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 5bcb712..b7c3e67 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -4,6 +4,7 @@
-  */
- 
- #include <linux/etherdevice.h>
-+#include <linux/if_vlan.h>
- #include <linux/timekeeping.h>
- #include "coredump.h"
- #include "mt7996.h"
-@@ -306,6 +307,81 @@ mt7996_wed_check_ppe(struct mt7996_dev *
- 				 msta_link->wcid.idx);
+@@ -340,6 +340,81 @@ static bool mt7996_mac_rx_no_flow_learn(__le16 fc, u8 qos_ctl)
+ 	       ack_policy == IEEE80211_QOS_CTL_ACK_POLICY_NOACK;
  }
  
 +/* Make the declared RXD groups and the consumed MAC prefix linear before
@@ -106,7 +100,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  static int
  mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
  		   struct sk_buff *skb, u32 *info)
-@@ -314,17 +390,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *de
+@@ -348,17 +423,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
  	struct mt76_phy *mphy = &dev->mt76.phy;
  	struct mt7996_phy *phy = &dev->phy;
  	struct ieee80211_supported_band *sband;
@@ -127,7 +121,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	bool unicast, insert_ccmp_hdr = false;
  	u8 remove_pad, amsdu_info, band_idx;
  	u8 mode = 0, qos_ctl = 0;
-@@ -336,6 +408,17 @@ mt7996_mac_fill_rx(struct mt7996_dev *de
+@@ -370,6 +441,17 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
  	u8 hw_aggr = false;
  	struct mt7996_sta *msta = NULL;
  

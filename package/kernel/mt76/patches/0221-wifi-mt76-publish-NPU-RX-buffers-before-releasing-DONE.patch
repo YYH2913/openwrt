@@ -28,9 +28,11 @@ fragmented packets, skb allocation failure and partial refill failure.
 These checks establish a lifetime fix, not the cause of a measured delay.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
---- mt76-npu-rx-ownership-fix.orig/dma.c
-+++ mt76-npu-rx-ownership-fix/dma.c
-@@ -938,6 +938,15 @@ mt76_dma_alloc_queue(struct mt76_dev *de
+diff --git a/dma.c b/dma.c
+index f34e738..391b49e 100644
+--- a/dma.c
++++ b/dma.c
+@@ -936,6 +936,15 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
  		q->ndesc = 0;
  		return -ENOMEM;
  	}
@@ -46,8 +48,10 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  	mt76_dma_queue_magic_cnt_init(dev, q);
  	size = q->ndesc * sizeof(*q->entry);
---- mt76-npu-rx-ownership-fix.orig/npu.c
-+++ mt76-npu-rx-ownership-fix/npu.c
+diff --git a/npu.c b/npu.c
+index 6fde0af..da78ac3 100644
+--- a/npu.c
++++ b/npu.c
 @@ -20,10 +20,10 @@
  
  int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
@@ -60,7 +64,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		struct mt76_queue_entry *e = &q->entry[q->head];
  		struct page *page;
  		int offset;
-@@ -36,8 +36,14 @@ int mt76_npu_fill_rx_queue(struct mt76_d
+@@ -36,8 +36,14 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
  		page = virt_to_head_page(e->buf);
  		e->dma_addr[0] = page_pool_get_dma_addr(page) + offset;
  
@@ -77,7 +81,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  
  		q->head = (q->head + 1) % q->ndesc;
  		q->queued++;
-@@ -54,7 +60,14 @@ int mt76_npu_fill_rx_queue(struct mt76_d
+@@ -54,7 +60,14 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
  
  void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
  {
@@ -92,7 +96,7 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  	while (q->queued > 0) {
  		struct mt76_queue_entry *e = &q->entry[q->tail];
  
-@@ -62,6 +75,7 @@ void mt76_npu_queue_cleanup(struct mt76_
+@@ -62,6 +75,7 @@ void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
  					e->dma_len[0],
  					page_pool_get_dma_dir(q->page_pool));
  		mt76_put_page_pool_buf(e->buf, false);
@@ -100,31 +104,19 @@ Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
  		q->tail = (q->tail + 1) % q->ndesc;
  		q->queued--;
  	}
-@@ -71,8 +85,6 @@ void mt76_npu_queue_cleanup(struct mt76_
- static void mt76_npu_drop_rx(struct mt76_dev *dev, struct mt76_queue *q,
- 			     int nframes)
- {
--	struct airoha_npu_rx_dma_desc *desc = (void *)q->desc;
--
- 	while (nframes-- > 0 && q->queued > 0) {
- 		struct mt76_queue_entry *e = &q->entry[q->tail];
- 
-@@ -80,8 +92,8 @@ static void mt76_npu_drop_rx(struct mt76
- 					e->dma_len[0],
- 					page_pool_get_dma_dir(q->page_pool));
- 		mt76_put_page_pool_buf(e->buf, false);
--		WRITE_ONCE(desc[q->tail].ctrl, 0);
--		WRITE_ONCE(desc[q->tail].info, 0);
-+		e->buf = NULL;
-+		/* Keep DONE set until refill has installed a replacement page. */
- 		q->tail = (q->tail + 1) % q->ndesc;
- 		q->queued--;
- 	}
-@@ -183,6 +195,7 @@ static struct sk_buff *mt76_npu_dequeue(
+@@ -115,6 +129,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 					     "invalid NPU RX fragment length %d (max %d)\n",
+ 					     len, max_len);
+ 			mt76_put_page_pool_buf(e->buf, false);
++			e->buf = NULL;
+ 			dev_kfree_skb(q->rx_head);
+ 			q->rx_head = NULL;
+ 			q->pending = 0;
+@@ -144,6 +159,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 				mt76_put_page_pool_buf(e->buf, false);
  		}
  
- 		*info = READ_ONCE(desc[index].info);
 +		e->buf = NULL;
- 		index = (index + 1) % q->ndesc;
- 	}
- 	q->tail = index;
+ 		q->tail = (q->tail + 1) % q->ndesc;
+ 		q->queued--;
+ 	} while (--nframes > 0);

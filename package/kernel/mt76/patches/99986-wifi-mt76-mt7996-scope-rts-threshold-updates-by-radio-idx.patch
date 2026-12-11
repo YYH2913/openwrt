@@ -10,9 +10,11 @@ registered radios when radio_idx == -1.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
+diff --git a/mt7996/main.c b/mt7996/main.c
+index 9941de8..05bdaa2 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -2300,11 +2300,17 @@ static int mt7996_set_rts_threshold(stru
+@@ -3412,11 +3412,17 @@ static int mt7996_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
  	struct mt7996_dev *dev = mt7996_hw_dev(hw);
  	int i, ret = 0;
  

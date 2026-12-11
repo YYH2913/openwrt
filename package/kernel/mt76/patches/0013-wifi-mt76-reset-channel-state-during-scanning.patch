@@ -10,9 +10,11 @@ Signed-off-by: Michael-CY Lee <michael-cy.lee@mediatek.com>
 Signed-off-by: Shayne Chen <shayne.chen@mediatek.com>
 ---
 
+diff --git a/mac80211.c b/mac80211.c
+index 2d04451..207a366 100644
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1070,7 +1070,8 @@
+@@ -1168,7 +1168,8 @@ int __mt76_set_channel(struct mt76_phy *phy, struct cfg80211_chan_def *chandef,
  	if (!offchannel)
  		phy->main_chandef = *chandef;
  
