@@ -1,7 +1,12 @@
 From: Yanghan Ye <yyh94306@gmail.com>
 Subject: [PATCH] wifi: mt76: harden NPU RX descriptor validation
 
-Validate descriptor packet counts and fragment lengths before touching skb state. Drop malformed descriptors so a corrupt NPU cannot overrun RX buffers or stall the ring.
+Validate fragment lengths against SKB_WITH_OVERHEAD(q->buf_size) before
+touching skb state and recycle page-pool buffers on nr_frags overflow.
+When a malformed fragment occurs in a multi-descriptor packet, free any
+partial skb and drain all remaining descriptors of that packet
+(including across NAPI polls via q->pending && !q->rx_head, cleared
+unconditionally in mt76_npu_queue_cleanup()).
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-5.6-sol
@@ -9,15 +14,30 @@ diff --git a/npu.c b/npu.c
 index aee1669..7318a08 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -76,6 +76,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+@@ -64,19 +64,21 @@ void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+ 	}
+ 	if (q->rx_head) {
+ 		dev_kfree_skb(q->rx_head);
+ 		q->rx_head = NULL;
+-		q->pending = 0;
+ 	}
++	q->pending = 0;
+ 	spin_unlock_bh(&q->lock);
+ }
+ 
+ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ {
+ 	struct mt76_dev *dev = mt76_priv(napi->dev);
  	enum mt76_rxq_id qid = napi - dev->napi;
  	struct mt76_queue *q = &dev->q_rx[qid];
  	struct airoha_npu_rx_dma_desc *desc = (void *)q->desc;
-+	int max_len = q->buf_size - SKB_DATA_ALIGN(sizeof(struct skb_shared_info));
++	int max_len = SKB_WITH_OVERHEAD(q->buf_size);
  	int nframes = q->pending;
++	bool drop = nframes && !q->rx_head;
  	u32 info = 0;
  
-@@ -96,7 +97,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 	do {
+@@ -96,7 +98,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
  
  		dma_rmb();
  		len = FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl);
@@ -26,32 +46,50 @@ index aee1669..7318a08 100644
  		if (nframes == q->pending && !nframes) {
  			nframes = FIELD_GET(NPU_RX_DMA_PKT_COUNT_MASK, info);
  			nframes = max_t(int, nframes, 1);
-@@ -106,6 +107,19 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+@@ -106,7 +108,17 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
  					e->dma_len[0],
  					page_pool_get_dma_dir(q->page_pool));
  
-+		if (max_len <= 0 || !len || len > max_len) {
-+			dev_warn_ratelimited(dev->dev,
-+					     "invalid NPU RX fragment length %d (max %d)\n",
-+					     len, max_len);
+-		if (!q->rx_head) {
++		if (drop || !len || len > max_len) {
++			if (!drop) {
++				dev_warn_ratelimited(dev->dev,
++						     "invalid NPU RX fragment length %d (max %d)\n",
++						     len, max_len);
++				dev_kfree_skb(q->rx_head);
++				q->rx_head = NULL;
++				drop = true;
++			}
 +			mt76_put_page_pool_buf(e->buf, false);
-+			dev_kfree_skb(q->rx_head);
-+			q->rx_head = NULL;
-+			q->pending = 0;
-+			q->tail = (q->tail + 1) % q->ndesc;
-+			q->queued--;
-+			return -EINVAL;
-+		}
-+
- 		if (!q->rx_head) {
++		} else if (!q->rx_head) {
  			q->rx_head = napi_build_skb(e->buf, q->buf_size);
  			if (!q->rx_head)
-@@ -123,6 +137,8 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 				return -ENOMEM;
+@@ -122,16 +134,25 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+-			if (nr_frags < ARRAY_SIZE(shinfo->frags))
++			if (nr_frags < ARRAY_SIZE(shinfo->frags)) {
  				skb_add_rx_frag(q->rx_head, nr_frags, page,
  						e->buf - page_address(page),
  						len, q->buf_size);
-+			else
++			} else {
++				dev_kfree_skb(q->rx_head);
++				q->rx_head = NULL;
++				drop = true;
 +				mt76_put_page_pool_buf(e->buf, false);
++			}
  		}
  
  		q->tail = (q->tail + 1) % q->ndesc;
+ 		q->queued--;
+ 	} while (--nframes > 0);
+ 
++	q->pending = 0;
++	if (drop)
++		return -EINVAL;
++
+ 	dev->drv->rx_skb(dev, qid, q->rx_head, &info);
+ 	mt76_rx_poll_complete(dev, qid, napi);
+ 	q->rx_head = NULL;
+-	q->pending = 0;
+ 
+ 	return 0;

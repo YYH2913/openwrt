@@ -9,7 +9,7 @@ diff --git a/dma.c b/dma.c
 index ef75929..aee95a3 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -908,14 +908,18 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
+@@ -908,21 +908,31 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
  
  	q->desc = mt76_dma_alloc_coherent(dev, q->ndesc * size,
  					  &q->desc_dma, GFP_KERNEL);
@@ -29,7 +29,22 @@ index ef75929..aee95a3 100644
 +	}
  
  	ret = mt76_create_page_pool(dev, q);
- 	if (ret)
+-	if (ret)
++	if (ret) {
++		q->ndesc = 0;
+ 		return ret;
++	}
+ 
+ 	mt76_npu_queue_setup(dev, q);
+ 	ret = mt76_wed_dma_setup(dev, q, false);
+-	if (ret)
++	if (ret) {
++		page_pool_destroy(q->page_pool);
++		q->page_pool = NULL;
++		q->ndesc = 0;
+ 		return ret;
++	}
+ 
 @@ -1210,6 +1214,7 @@ mt76_dma_init(struct mt76_dev *dev,
  	dev->tx_napi_dev = alloc_netdev_dummy(sizeof(struct mt76_dev *));
  	if (!dev->tx_napi_dev) {

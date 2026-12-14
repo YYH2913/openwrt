@@ -24,21 +24,14 @@ index 9850df7..450b5b7 100644
  	struct airoha_npu *npu;
  	int done = 0;
  
-@@ -198,11 +199,21 @@ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
+@@ -198,11 +199,14 @@ static int mt76_npu_rx_poll(struct napi_struct *napi, int budget)
  		goto out;
  
  	while (done < budget) {
 -		if (mt76_npu_rx_process_entry(napi))
 +		int err = mt76_npu_rx_process_entry(napi);
 +
-+		if (err == -EINVAL) {
-+			/* A dropped packet consumed a descriptor. Keep polling the
-+			 * completed packets behind it, but account for the work.
-+			 */
-+			done++;
-+			continue;
-+		}
-+		if (err)
++		if (err && err != -EINVAL)
  			break;
  		done++;
  	}

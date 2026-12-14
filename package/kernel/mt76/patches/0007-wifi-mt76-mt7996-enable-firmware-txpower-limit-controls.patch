@@ -101,7 +101,7 @@ index aa123e6..7f8bafe 100644
 +	ret = mt7996_mcu_set_tx_power_ctrl(phy, UNI_TXPOWER_BACKOFF_POWER_LIMIT_CTRL,
 +					   phy->sku_path_en);
 +	if (ret)
-+		return ret;
++		goto disable_radio;
 +
  	set_bit(MT76_STATE_RUNNING, &phy->mt76->state);
  	mt7996_mac_set_coverage_class(phy);

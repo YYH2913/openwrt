@@ -104,16 +104,9 @@ index 6fde0af..da78ac3 100644
  		q->tail = (q->tail + 1) % q->ndesc;
  		q->queued--;
  	}
-@@ -115,6 +129,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
- 					     "invalid NPU RX fragment length %d (max %d)\n",
- 					     len, max_len);
- 			mt76_put_page_pool_buf(e->buf, false);
-+			e->buf = NULL;
- 			dev_kfree_skb(q->rx_head);
- 			q->rx_head = NULL;
- 			q->pending = 0;
-@@ -144,6 +159,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+@@ -148,7 +162,8 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
  				mt76_put_page_pool_buf(e->buf, false);
+ 			}
  		}
  
 +		e->buf = NULL;

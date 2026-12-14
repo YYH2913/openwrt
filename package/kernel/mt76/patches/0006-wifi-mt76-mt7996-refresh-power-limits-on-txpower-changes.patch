@@ -4,77 +4,23 @@ Date: Wed, 24 Jun 2026 20:19:12 +0800
 Subject: [PATCH v1 1/2] wifi: mt76: mt7996: refresh power limits on txpower
  changes
 
-mt7996_config() currently ignores mac80211 configuration changes. As a
-result, user txpower updates may change the cfg80211 visible power level
-without refreshing the firmware SKU table used by mt7996.
-
-Refresh the SKU table when mac80211 reports power or channel changes. Keep
-using the cached per-PHY txpower value because hw->conf.power_level is only
-a global compatibility value and may be shared across radios.
-
-Also refresh the SKU table and channel information for BSS txpower changes,
-and report MCU failures instead of silently ignoring them.
+Refresh the SKU table and channel information for BSS txpower changes,
+including when txpower is reset back to INT_MIN (auto), and report MCU
+failures instead of silently ignoring them.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 ---
- mt7996/main.c | 58 ++++++++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 56 insertions(+), 2 deletions(-)
+ mt7996/main.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/mt7996/main.c b/mt7996/main.c
 index 63ce196..aa123e6 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -1204,7 +1204,44 @@ static int mt7996_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
- 
- static int mt7996_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
- {
--	return 0;
-+	struct mt7996_dev *dev = mt7996_hw_dev(hw);
-+	struct mt7996_phy *phy;
-+	int ret = 0;
-+
-+	if (!(changed & (IEEE80211_CONF_CHANGE_POWER |
-+			 IEEE80211_CONF_CHANGE_CHANNEL)))
-+		return 0;
-+
-+	mutex_lock(&dev->mt76.mutex);
-+
-+	if (radio_idx >= 0) {
-+		if (radio_idx >= ARRAY_SIZE(dev->radio_phy)) {
-+			ret = -EINVAL;
-+			goto out;
-+		}
-+
-+		phy = dev->radio_phy[radio_idx];
-+		if (phy) {
-+			ret = mt7996_mcu_set_txpower_sku(phy);
-+			if (!ret && (changed & IEEE80211_CONF_CHANGE_POWER))
-+				ret = mt7996_mcu_set_chan_info(phy,
-+							       UNI_CHANNEL_SWITCH);
-+		}
-+	} else {
-+		mt7996_for_each_phy(dev, phy) {
-+			ret = mt7996_mcu_set_txpower_sku(phy);
-+			if (!ret && (changed & IEEE80211_CONF_CHANGE_POWER))
-+				ret = mt7996_mcu_set_chan_info(phy,
-+							       UNI_CHANNEL_SWITCH);
-+			if (ret)
-+				break;
-+		}
-+	}
-+
-+out:
-+	mutex_unlock(&dev->mt76.mutex);
-+
-+	return ret;
- }
- 
- static const u8 mq_to_aci[] = {
-@@ -1560,9 +1597,24 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1560,9 +1560,23 @@ mt7996_link_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  		mt7996_update_mu_group(hw, link, info);
  
  	if (changed & BSS_CHANGED_TXPOWER &&
-+	    info->txpower != INT_MIN &&
  	    info->txpower != phy->txpower) {
 +		int ret;
 +
