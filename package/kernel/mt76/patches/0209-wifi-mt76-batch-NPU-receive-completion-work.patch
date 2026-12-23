@@ -17,10 +17,11 @@ diff --git a/npu.c b/npu.c
 index 450b5b7..7906ac6 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -146,6 +146,5 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
- 	dev->drv->rx_skb(dev, qid, q->rx_head, &info);
+@@ -167,7 +167,6 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 		return -EINVAL;
+ 
+ 	dev->drv->rx_skb(dev, qid, skb, &info);
 -	mt76_rx_poll_complete(dev, qid, napi);
- 	q->rx_head = NULL;
  
  	return 0;
  

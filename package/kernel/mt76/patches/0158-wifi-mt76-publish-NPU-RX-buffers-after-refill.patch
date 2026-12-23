@@ -29,33 +29,25 @@ diff --git a/npu.c b/npu.c
 index 4be38ac..8b524f3 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -18,7 +18,7 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
- {
- 	int nframes = 0;
+@@ -21,7 +21,7 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+ 
+ 	spin_lock_bh(&q->lock);
  
 -	while (q->queued < q->ndesc - 1) {
 +	while (q->queued < q->ndesc) {
  		struct airoha_npu_rx_dma_desc *desc = (void *)q->desc;
  		struct mt76_queue_entry *e = &q->entry[q->head];
  		struct page *page;
-@@ -40,6 +40,11 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
+@@ -43,8 +43,10 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
  		nframes++;
  	}
  
+-	wmb();
+-	Q_WRITE(q, dma_idx, q->tail);
 +	if (nframes) {
 +		dma_wmb();
 +		Q_WRITE(q, dma_idx, q->head);
 +	}
-+
- 	return nframes;
- }
  
-@@ -128,8 +133,6 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
- 	q->rx_head = NULL;
- 	q->pending = 0;
- 
--	Q_WRITE(q, dma_idx, q->tail);
--
- 	return 0;
- }
+ 	spin_unlock_bh(&q->lock);
  

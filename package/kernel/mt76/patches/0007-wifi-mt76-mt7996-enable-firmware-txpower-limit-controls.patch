@@ -389,7 +389,7 @@ index db02a07..c18d4b8 100644
  	struct mt7996_dev *dev = phy->dev;
  	struct mt76_phy *mphy = phy->mt76;
  	struct tx_power_limit_table_ctrl {
-@@ -10785,48 +11025,98 @@ int mt7996_mcu_set_txpower_sku(struct mt7996_phy *phy)
+@@ -10785,49 +11025,99 @@ int mt7996_mcu_set_txpower_sku(struct mt7996_phy *phy)
  		.power_limit_type = TX_POWER_LIMIT_TABLE_RATE,
  		.band_idx = phy->mt76->band_idx,
  	};
@@ -433,13 +433,15 @@ index db02a07..c18d4b8 100644
 -	skb_put_data(skb, &la.mcs[1], 9);
 +	skb_put_data(skb, &la->mcs[1], MT7996_SKU_RATE_HT40_LEN);
  
- 	/* vht */
+ 	/* vht, MCS 10 and 11 take the MCS 9 limit */
 -	for (i = 0; i < 4; i++) {
 -		skb_put_data(skb, &la.mcs[i], sizeof(la.mcs[i]));
--		skb_put_zero(skb, 2);  /* padding */
+-		skb_put_u8(skb, la.mcs[i][9]);
+-		skb_put_u8(skb, la.mcs[i][9]);
 +	for (i = 0; i < MT7996_SKU_RATE_VHT_NUM; i++) {
 +		skb_put_data(skb, &la->mcs[i], MT7996_SKU_RATE_VHT_LEN);
-+		skb_put_zero(skb, MT7996_SKU_RATE_VHT_PAD_LEN);
++		skb_put_u8(skb, la->mcs[i][9]);
++		skb_put_u8(skb, la->mcs[i][9]);
  	}
  
  	/* he */

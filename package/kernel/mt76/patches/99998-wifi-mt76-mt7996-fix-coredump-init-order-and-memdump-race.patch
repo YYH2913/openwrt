@@ -96,23 +96,20 @@ diff --git a/mt7996/init.c b/mt7996/init.c
 index c9e9079..9864720 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -2241,10 +2241,6 @@ int mt7996_register_device(struct mt7996_dev *dev)
+@@ -1936,8 +1936,6 @@ int mt7996_register_device(struct mt7996_dev *dev)
  	mt7996_for_each_phy(dev, phy)
  		mt7996_thermal_init(phy);
  
--	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
--
 -	mt7996_set_hw_init_done(dev, true);
 -
  	ret = mt7996_init_debugfs(dev);
  	if (ret)
  		goto unregister;
-@@ -2253,6 +2249,9 @@ int mt7996_register_device(struct mt7996_dev *dev)
+@@ -1945,6 +1943,8 @@ int mt7996_register_device(struct mt7996_dev *dev)
  	if (ret)
  		goto unregister;
  
 +	mt7996_set_hw_init_done(dev, true);
-+	ieee80211_queue_work(mt76_hw(dev), &dev->init_work);
 +
  	return 0;
  

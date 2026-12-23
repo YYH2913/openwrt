@@ -1,0 +1,188 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] net: airoha: ppe: protect flow stats and ownership on updates
+
+Sync the upstream L07 slot-ownership stats protections onto the 6.18
+Airoha PPE stack:
+- Report from airoha_ppe_foe_flow_stats_update() whether hardware flow
+  counters were reset, and initialize owner->stats (zeroing on reset or
+  snapshotting the current baseline otherwise) when claiming slot
+  ownership in airoha_ppe_foe_commit_entry().
+- Verify ppe->foe_owner[iter->hash] == iter in
+  airoha_ppe_foe_flow_l2_entry_update().
+- Verify ppe->foe_owner[e->hash] == e under ppe_lock in
+  airoha_ppe_foe_flow_entry_update(), collect the L4 counter delta into
+  f->stats under ppe_lock before detaching aged-out non-BIND entries
+  (without overwriting e->data.ib1 with UNBIND), and drop the unlocked
+  stats read from airoha_ppe_flow_offload_stats().
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+ drivers/net/ethernet/airoha/airoha_ppe.c | 66 +++++++++++++++++-------
+ 1 file changed, 48 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+index 1111111..2222222 100644
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -865,7 +865,7 @@ static void airoha_ppe_foe_flow_stats_reset(struct airoha_ppe *ppe,
+ 		airoha_ppe_foe_flow_stat_entry_reset(ppe, npu, i);
+ }
+ 
+-static void airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
++static bool airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
+ 					     struct airoha_npu *npu,
+ 					     struct airoha_foe_entry *hwe,
+ 					     u32 hash)
+@@ -877,13 +877,13 @@ static void airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
+ 
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries < 0)
+-		return;
++		return false;
+ 
+ 	if (airoha_ppe_foe_get_flow_stats_index(ppe, hash, &index))
+-		return;
++		return false;
+ 
+ 	if (index >= ppe_num_stats_entries)
+-		return;
++		return false;
+ 
+ 	if (type == PPE_PKT_TYPE_BRIDGE) {
+ 		data = &hwe->bridge.data;
+@@ -900,11 +900,11 @@ static void airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
+ 	}
+ 
+ 	if (*data & AIROHA_FOE_TUNNEL)
+-		return;
++		return false;
+ 
+ 	pse_port = FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, *ib2);
+ 	if (pse_port == FE_PSE_PORT_CDM4)
+-		return;
++		return false;
+ 
+ 	airoha_ppe_foe_flow_stat_entry_reset(ppe, npu, index);
+ 
+@@ -921,6 +921,8 @@ static void airoha_ppe_foe_flow_stats_update(struct airoha_ppe *ppe,
+ 		  AIROHA_FOE_IB2_PSE_QOS);
+ 	*ib2 |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, 6) |
+ 		FIELD_PREP(AIROHA_FOE_IB2_NBQ, nbq);
++
++	return true;
+ }
+ 
+ struct airoha_subflow_mac {
+@@ -1083,6 +1085,7 @@ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
+ 	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+ 	struct airoha_foe_entry entry = *e, *hwe;
+ 	bool bind = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, entry.ib1) == AIROHA_FOE_STATE_BIND;
++	bool stats_reset = false;
+ 	u32 ts = airoha_ppe_get_timestamp(ppe);
+ 	struct airoha_eth *eth = ppe->eth;
+ 	struct airoha_npu *npu;
+@@ -1127,7 +1130,8 @@ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
+ 		entry.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+ 		entry.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_TIMESTAMP, ts);
+ 		if (!rx_wlan)
+-			airoha_ppe_foe_flow_stats_update(ppe, npu, &entry, hash);
++			stats_reset = airoha_ppe_foe_flow_stats_update(ppe, npu,
++								       &entry, hash);
+ 	}
+ 
+ 	if (hash >= sram_num_entries &&
+@@ -1165,6 +1169,9 @@ unlock:
+ 		owner->data.ib1 = entry.ib1;
+ 		owner->hash = hash;
+ 		ppe->foe_owner[hash] = owner;
++		memset(&owner->stats, 0, sizeof(owner->stats));
++		if (owner->type == FLOW_TYPE_L4 && !stats_reset)
++			airoha_ppe_foe_entry_get_stats(ppe, hash, &owner->stats);
+ 	}
+ 
+ 	return 0;
+@@ -2474,7 +2481,8 @@ airoha_ppe_foe_flow_l2_entry_update(struct airoha_ppe *ppe,
+ 		u32 ib1, state;
+ 		int idle;
+ 
+-		if (iter->hash == 0xffff) {
++		if (iter->hash == 0xffff ||
++		    ppe->foe_owner[iter->hash] != iter) {
+ 			airoha_ppe_foe_remove_flow(ppe, iter);
+ 			continue;
+ 		}
+@@ -2502,9 +2510,11 @@ airoha_ppe_foe_flow_l2_entry_update(struct airoha_ppe *ppe,
+ }
+ 
+ static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
+-					     struct airoha_flow_table_entry *e)
++					     struct airoha_flow_table_entry *e,
++					     struct flow_cls_offload *f)
+ {
+ 	struct airoha_foe_entry *hwe_p, hwe = {};
++	struct airoha_foe_stats64 stats = {};
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 
+@@ -2516,6 +2526,11 @@ static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
+ 	if (e->hash == 0xffff)
+ 		goto unlock;
+ 
++	if (ppe->foe_owner[e->hash] != e) {
++		e->hash = 0xffff;
++		goto unlock;
++	}
++
+ 	hwe_p = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
+ 	if (!hwe_p)
+ 		goto unlock;
+@@ -2526,15 +2541,27 @@ static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
+ 		goto unlock;
+ 	}
+ 
++	airoha_ppe_foe_entry_get_stats(ppe, e->hash, &stats);
++	f->stats.pkts += (stats.packets - e->stats.packets);
++	f->stats.bytes += (stats.bytes - e->stats.bytes);
++	e->stats = stats;
++
++	if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe.ib1) !=
++	    AIROHA_FOE_STATE_BIND) {
++		airoha_ppe_foe_flow_unbind(ppe, e);
++		goto unlock;
++	}
++
+ 	e->data.ib1 = hwe.ib1;
+ unlock:
+ 	spin_unlock_bh(&ppe_lock);
+ }
+ 
+ static int airoha_ppe_entry_idle_time(struct airoha_ppe *ppe,
+-				      struct airoha_flow_table_entry *e)
++				      struct airoha_flow_table_entry *e,
++				      struct flow_cls_offload *f)
+ {
+-	airoha_ppe_foe_flow_entry_update(ppe, e);
++	airoha_ppe_foe_flow_entry_update(ppe, e, f);
+ 
+ 	return airoha_ppe_get_entry_idle_time(ppe, e->data.ib1);
+ }
+@@ -2834,18 +2860,9 @@ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
+ 	if (!e)
+ 		return -ENOENT;
+ 
+-	idle = airoha_ppe_entry_idle_time(eth->ppe, e);
++	idle = airoha_ppe_entry_idle_time(eth->ppe, e, f);
+ 	f->stats.lastused = jiffies - idle * HZ;
+ 
+-	if (e->hash != 0xffff) {
+-		struct airoha_foe_stats64 stats = {};
+-
+-		airoha_ppe_foe_entry_get_stats(eth->ppe, e->hash, &stats);
+-		f->stats.pkts += (stats.packets - e->stats.packets);
+-		f->stats.bytes += (stats.bytes - e->stats.bytes);
+-		e->stats = stats;
+-	}
+-
+ 	return 0;
+ }
+ 

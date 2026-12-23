@@ -11,11 +11,10 @@ unconditionally in mt76_npu_queue_cleanup()).
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
 Assisted-by: Codex:GPT-5.6-sol
 diff --git a/npu.c b/npu.c
-index aee1669..7318a08 100644
+index 65b1575..903a566 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -64,19 +64,21 @@ void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
- 	}
+@@ -67,8 +67,8 @@ void mt76_npu_queue_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
  	if (q->rx_head) {
  		dev_kfree_skb(q->rx_head);
  		q->rx_head = NULL;
@@ -25,19 +24,24 @@ index aee1669..7318a08 100644
  	spin_unlock_bh(&q->lock);
  }
  
- static int mt76_npu_rx_process_entry(struct napi_struct *napi)
- {
- 	struct mt76_dev *dev = mt76_priv(napi->dev);
+@@ -78,13 +78,16 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
  	enum mt76_rxq_id qid = napi - dev->napi;
  	struct mt76_queue *q = &dev->q_rx[qid];
  	struct airoha_npu_rx_dma_desc *desc = (void *)q->desc;
 +	int max_len = SKB_WITH_OVERHEAD(q->buf_size);
- 	int nframes = q->pending;
-+	bool drop = nframes && !q->rx_head;
+ 	int nframes, ret = 0;
+ 	struct sk_buff *skb;
  	u32 info = 0;
++	bool drop;
  
+ 	spin_lock_bh(&q->lock);
+ 
+ 	nframes = q->pending;
++	drop = nframes && !q->rx_head;
  	do {
-@@ -96,7 +98,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 		struct mt76_queue_entry *e = &q->entry[q->tail];
+ 		u32 ctrl = READ_ONCE(desc[q->tail].ctrl);
+@@ -104,7 +107,7 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
  
  		dma_rmb();
  		len = FIELD_GET(NPU_RX_DMA_DESC_CUR_LEN_MASK, ctrl);
@@ -46,7 +50,7 @@ index aee1669..7318a08 100644
  		if (nframes == q->pending && !nframes) {
  			nframes = FIELD_GET(NPU_RX_DMA_PKT_COUNT_MASK, info);
  			nframes = max_t(int, nframes, 1);
-@@ -106,7 +108,17 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+@@ -114,7 +117,17 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
  					e->dma_len[0],
  					page_pool_get_dma_dir(q->page_pool));
  
@@ -63,9 +67,12 @@ index aee1669..7318a08 100644
 +			mt76_put_page_pool_buf(e->buf, false);
 +		} else if (!q->rx_head) {
  			q->rx_head = napi_build_skb(e->buf, q->buf_size);
- 			if (!q->rx_head)
- 				return -ENOMEM;
-@@ -122,16 +134,25 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 			if (!q->rx_head) {
+ 				ret = -ENOMEM;
+@@ -129,10 +142,16 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+ 			struct page *page = virt_to_head_page(e->buf);
+ 			int nr_frags = shinfo->nr_frags;
+ 
 -			if (nr_frags < ARRAY_SIZE(shinfo->frags))
 +			if (nr_frags < ARRAY_SIZE(shinfo->frags)) {
  				skb_add_rx_frag(q->rx_head, nr_frags, page,
@@ -80,16 +87,13 @@ index aee1669..7318a08 100644
  		}
  
  		q->tail = (q->tail + 1) % q->ndesc;
- 		q->queued--;
- 	} while (--nframes > 0);
+@@ -145,6 +164,9 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
  
-+	q->pending = 0;
+ 	spin_unlock_bh(&q->lock);
+ 
 +	if (drop)
 +		return -EINVAL;
 +
- 	dev->drv->rx_skb(dev, qid, q->rx_head, &info);
+ 	dev->drv->rx_skb(dev, qid, skb, &info);
  	mt76_rx_poll_complete(dev, qid, napi);
- 	q->rx_head = NULL;
--	q->pending = 0;
  
- 	return 0;

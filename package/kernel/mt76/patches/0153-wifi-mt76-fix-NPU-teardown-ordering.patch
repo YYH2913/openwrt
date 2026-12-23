@@ -228,23 +228,31 @@ index 1e315e2..8a95cd8 100644
  static int mt76_npu_setup_tc_block_cb(enum tc_setup_type type,
  				      void *type_data, void *cb_priv)
  {
-@@ -535,16 +611,17 @@ void mt76_npu_deinit(struct mt76_dev *dev)
+@@ -552,19 +628,20 @@ void mt76_npu_deinit(struct mt76_dev *dev)
+ 	mutex_lock(&dev->mutex);
  
- 	npu = rcu_replace_pointer(dev->mmio.npu, NULL,
+ 	npu = rcu_replace_pointer(dev->mmio.npu, npu,
  				  lockdep_is_held(&dev->mutex));
 -	if (npu)
 -		airoha_npu_put(npu);
 -
- 	ppe_dev = rcu_replace_pointer(dev->mmio.ppe_dev, NULL,
+ 	ppe_dev = rcu_replace_pointer(dev->mmio.ppe_dev, ppe_dev,
  				      lockdep_is_held(&dev->mutex));
 -	if (ppe_dev)
 -		airoha_ppe_put_dev(ppe_dev);
 -
+-	if (dev->q_rx[MT_RXQ_NPU0].ndesc)
+-		mt76_npu_queue_cleanup(dev, &dev->q_rx[MT_RXQ_NPU0]);
+-	if (dev->q_rx[MT_RXQ_NPU1].ndesc)
+-		mt76_npu_queue_cleanup(dev, &dev->q_rx[MT_RXQ_NPU1]);
+-
  	mutex_unlock(&dev->mutex);
 +	synchronize_rcu();
- 
- 	mt76_npu_queue_cleanup(dev, &dev->q_rx[MT_RXQ_NPU0]);
- 	mt76_npu_queue_cleanup(dev, &dev->q_rx[MT_RXQ_NPU1]);
++
++	if (dev->q_rx[MT_RXQ_NPU0].ndesc)
++		mt76_npu_queue_cleanup(dev, &dev->q_rx[MT_RXQ_NPU0]);
++	if (dev->q_rx[MT_RXQ_NPU1].ndesc)
++		mt76_npu_queue_cleanup(dev, &dev->q_rx[MT_RXQ_NPU1]);
 +	dev->dma_dev = dev->dev;
 +
 +	if (npu)

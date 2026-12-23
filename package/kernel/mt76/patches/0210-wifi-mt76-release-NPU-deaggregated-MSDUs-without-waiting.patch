@@ -109,22 +109,30 @@ index c0b3e3f..76f34ae 100644
  
  		rx_pn = pn_wcid->rx_key_pn[security_idx];
  		if (security_idx == IEEE80211_NUM_TIDS &&
-@@ -1630,7 +1687,10 @@ skip_hdr_check:
+@@ -1607,16 +1664,26 @@ skip_hdr_check:
+ 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_key_pn[0]));
  	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_group_pn->pn[0][0]));
- 	ret = memcmp(status->iv, rx_pn, sizeof(status->iv));
- 	if (ret <= 0 &&
--	    !(mgmt_pn && mt76_rx_mgmt_pn_gap_take(mgmt_pn, status))) {
-+	    !(mgmt_pn && mt76_rx_mgmt_pn_gap_take(mgmt_pn, status)) &&
-+	    !(ret == 0 && pn_wcid && (status->flag & RX_FLAG_ALLOW_SAME_PN) &&
-+	      status->amsdu && !status->first_amsdu &&
-+	      status->seqno == pn_wcid->rx_key_seq[security_idx])) {
+-	if (mgmt_pn)
++	if (mgmt_pn) {
+ 		valid = mt76_rx_mgmt_pn_check(mgmt_pn, status, rx_pn);
+-	else
+-		valid = memcmp(status->iv, rx_pn, sizeof(status->iv)) > 0;
++	} else {
++		int ret = memcmp(status->iv, rx_pn, sizeof(status->iv));
++
++		valid = ret > 0 ||
++			(ret == 0 && pn_wcid &&
++			 (status->flag & RX_FLAG_ALLOW_SAME_PN) &&
++			 status->amsdu && !status->first_amsdu &&
++			 status->seqno == pn_wcid->rx_key_seq[security_idx]);
++	}
+ 	if (!valid) {
  		status->flag |= RX_FLAG_ONLY_MONITOR;
  		return;
  	}
-@@ -1640,6 +1700,9 @@ skip_hdr_check:
- 			mt76_rx_mgmt_pn_advance(mgmt_pn, status, rx_pn);
+ 
+ 	if (!mgmt_pn)
  		memcpy(rx_pn, status->iv, sizeof(status->iv));
- 	}
 +	if (pn_wcid)
 +		pn_wcid->rx_key_seq[security_idx] =
 +			status->amsdu && !status->last_amsdu ? status->seqno : U16_MAX;

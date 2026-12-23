@@ -52,12 +52,13 @@ diff --git a/npu.c b/npu.c
 index 6fde0af..da78ac3 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -20,10 +20,10 @@
- 
+@@ -18,11 +18,11 @@
  int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
  {
 +	struct airoha_npu_rx_dma_desc *desc = (void *)q->desc;
  	int nframes = 0;
+ 
+ 	spin_lock_bh(&q->lock);
  
  	while (q->queued < q->ndesc) {
 -		struct airoha_npu_rx_dma_desc *desc = (void *)q->desc;

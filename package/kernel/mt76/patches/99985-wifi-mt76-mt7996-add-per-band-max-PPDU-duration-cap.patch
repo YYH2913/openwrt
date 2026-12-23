@@ -132,31 +132,22 @@ diff --git a/mt7996/init.c b/mt7996/init.c
 index 9cb3284..04ec973 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -648,7 +648,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
+@@ -630,7 +630,7 @@ mt7996_init_wiphy(struct ieee80211_hw *hw, struct mtk_wed_device *wed)
  }
  
- static int
+ static void
 -mt7996_mac_init_band(struct mt7996_dev *dev, u8 band)
 +mt7996_mac_init_band(struct mt7996_dev *dev, u8 band, bool reinit)
  {
  	u32 mask, set;
  
-@@ -687,8 +687,79 @@ mt7996_mac_init_band(struct mt7996_dev *dev, u8 band)
- 	 */
- 	mt76_set(dev, MT_AGG_ACR4(band), MT_AGG_ACR_PPDU_TXS2H);
+@@ -671,6 +671,72 @@ mt7996_mac_init_band(struct mt7996_dev *dev, u8 band)
  
-+	if (!is_mt7996(&dev->mt76)) {
-+		int ret;
-+
-+		ret = mt7996_mcu_set_bssid_mapping_addr(&dev->mt76, band);
-+		if (ret)
-+			return ret;
-+	}
+ 	if (!is_mt7996(&dev->mt76))
+ 		mt7996_mcu_set_bssid_mapping_addr(&dev->mt76, band);
 +
 +	dev->agg_pdr[band].ready = true;
 +	mt7996_mac_apply_max_ppdu(dev, band, reinit);
-+
-+	return 0;
 +}
 +
 +void mt7996_mac_apply_max_ppdu(struct mt7996_dev *dev, u8 band, bool reinit)
@@ -209,8 +200,7 @@ index 9cb3284..04ec973 100644
 +{
 +	lockdep_assert_held(&dev->mt76.mutex);
 +
- 	if (!is_mt7996(&dev->mt76))
--		return mt7996_mcu_set_bssid_mapping_addr(&dev->mt76, band);
++	if (!is_mt7996(&dev->mt76))
 +		return -EOPNOTSUPP;
 +	if (band >= __MT_MAX_BAND || !mt7996_band_valid(dev, band))
 +		return -EINVAL;
@@ -219,67 +209,71 @@ index 9cb3284..04ec973 100644
 +
 +	dev->max_ppdu_us[band] = us;
 +	mt7996_mac_apply_max_ppdu(dev, band, false);
- 
- 	return 0;
- }
-@@ -713,7 +784,7 @@ static int mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
- 	return 0;
++
++	return 0;
  }
  
--int mt7996_mac_init(struct mt7996_dev *dev)
-+int mt7996_mac_init(struct mt7996_dev *dev, bool reinit)
+ static void mt7996_mac_init_basic_rates(struct mt7996_dev *dev)
+@@ -700,7 +762,7 @@ void mt7996_init_led_mux(struct mt7996_dev *dev)
+ 	mt76_rmw_field(dev, reg, MT_LED_GPIO_SEL_MASK, 4);
+ }
+ 
+-void mt7996_mac_init(struct mt7996_dev *dev)
++void mt7996_mac_init(struct mt7996_dev *dev, bool reinit)
  {
  #define HIF_TXD_V2_1	0x21
  	struct mt7996_phy *phy;
-@@ -772,7 +843,7 @@ int mt7996_mac_init(struct mt7996_dev *dev)
- 		return ret;
+@@ -738,7 +800,7 @@ void mt7996_mac_init(struct mt7996_dev *dev)
+ 			  HIF_TXD_V2_1, 0);
  
- 	for (i = MT_BAND0; i <= MT_BAND2; i++) {
--		ret = mt7996_mac_init_band(dev, i);
-+		ret = mt7996_mac_init_band(dev, i, reinit);
- 		if (ret)
- 			return ret;
- 	}
-@@ -934,7 +1005,7 @@ int mt7996_init_work_run(struct mt7996_dev *dev)
+ 	for (i = MT_BAND0; i <= MT_BAND2; i++)
+-		mt7996_mac_init_band(dev, i);
++		mt7996_mac_init_band(dev, i, reinit);
+ 
+ 	mt7996_for_each_phy(dev, phy)
+ 		mt7996_vow_init(phy);
+@@ -1916,7 +1978,9 @@ int mt7996_register_device(struct mt7996_dev *dev)
  	if (ret)
- 		return ret;
+ 		goto stop_hw;
  
--	ret = mt7996_mac_init(dev);
-+	ret = mt7996_mac_init(dev, false);
+-	mt7996_mac_init(dev);
++	mutex_lock(&dev->mt76.mutex);
++	mt7996_mac_init(dev, false);
++	mutex_unlock(&dev->mt76.mutex);
+ 
+ 	ret = mt7996_txbf_init(dev);
  	if (ret)
- 		return ret;
- 
 diff --git a/mt7996/mac.c b/mt7996/mac.c
 index ef7f888..eed58ae 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2808,7 +2808,7 @@ enable_napi:
+@@ -2618,7 +2618,7 @@ mt7996_mac_restart(struct mt7996_dev *dev)
  	if (ret)
  		goto out;
  
--	ret = mt7996_mac_init(dev);
-+	ret = mt7996_mac_init(dev, true);
- 	if (ret)
- 		goto out;
+-	mt7996_mac_init(dev);
++	mt7996_mac_init(dev, true);
+ 	mt7996_init_led_mux(dev);
  	mt7996_for_each_phy(dev, phy)
-@@ -3428,6 +3428,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
- 			wiphy_unlock(hw->wiphy);
- 			return;
- 		}
-+	} else {
-+		for (i = MT_BAND0; i <= MT_BAND2; i++)
-+			mt7996_mac_apply_max_ppdu(dev, i, false);
- 	}
+ 		mt7996_init_txpower(phy);
+@@ -3116,6 +3116,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
+ 		if (mt7996_mac_reset_channel_restore(phy))
+ 			bcn_restored |= BIT(phy->mt76->band_idx);
  
++	for (i = MT_BAND0; i <= MT_BAND2; i++)
++		mt7996_mac_apply_max_ppdu(dev, i, false);
++
  	ieee80211_wake_queues(hw);
+ 	mt7996_update_beacons(dev, bcn_restored);
+ 	mt7996_mac_airtime_reset(dev);
 diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
 index 2151b71..f6b6e92 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -840,8 +840,20 @@ struct mt7996_dev {
+@@ -825,8 +825,20 @@ struct mt7996_dev {
+ 	} var;
  
  	bool vow_atf_en;
- 	bool init_work_done;
 +
 +	u16 max_ppdu_us[__MT_MAX_BAND];
 +	struct {
@@ -297,17 +291,17 @@ index 2151b71..f6b6e92 100644
  enum {
  	WFDMA0 = 0x0,
  	WFDMA1,
-@@ -1348,7 +1360,9 @@ static inline bool mt7996_has_sta_prof_cntdwn(struct mt7996_dev *dev)
+@@ -1318,7 +1329,9 @@ static inline bool mt7996_has_sta_prof_cntdwn(struct mt7996_dev *dev)
+ 	return is_mt7996(&dev->mt76) || is_mt7992(&dev->mt76);
  }
  
- int mt7996_init_work_run(struct mt7996_dev *dev);
--int mt7996_mac_init(struct mt7996_dev *dev);
-+int mt7996_mac_init(struct mt7996_dev *dev, bool reinit);
+-void mt7996_mac_init(struct mt7996_dev *dev);
++void mt7996_mac_init(struct mt7996_dev *dev, bool reinit);
 +void mt7996_mac_apply_max_ppdu(struct mt7996_dev *dev, u8 band, bool reinit);
 +int mt7996_mac_set_max_ppdu(struct mt7996_dev *dev, u8 band, u16 us);
+ void mt7996_init_led_mux(struct mt7996_dev *dev);
  void mt7996_mac_reset_counters(struct mt7996_phy *phy);
  void mt7996_mac_cca_stats_reset(struct mt7996_phy *phy);
- void mt7996_mac_enable_nf(struct mt7996_dev *dev, u8 band);
 diff --git a/mt7996/regs.h b/mt7996/regs.h
 index c71e686..01050f5 100644
 --- a/mt7996/regs.h

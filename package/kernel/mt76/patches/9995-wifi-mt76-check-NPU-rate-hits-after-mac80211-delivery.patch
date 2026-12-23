@@ -127,14 +127,14 @@ diff --git a/mt7996/mac.c b/mt7996/mac.c
 index 826465f..5451dd6 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -711,9 +711,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
+@@ -630,10 +630,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
  		if (rxd1 & MT_RXD1_NORMAL_GROUP_4)
  			status->no_flow_learn =
  				mt7996_mac_rx_no_flow_learn(fc, qos_ctl);
 -		mt7996_wed_check_ppe(dev, &dev->mt76.q_rx[q], msta, skb,
 -				     *info);
--		mt76_npu_check_ppe(&dev->mt76, skb, *info);
-+		if (mt76_queue_is_npu_rx(&dev->mt76.q_rx[q]))
+ 		if (mt76_queue_is_npu_rx(&dev->mt76.q_rx[q]))
+-			mt76_npu_check_ppe(&dev->mt76, skb, *info);
 +			mt76_npu_rx_info(&dev->mt76, skb, *info,
 +					 !status->no_flow_learn && msta &&
 +					 msta->vif && status->wcid->sta);

@@ -67,12 +67,11 @@ index 6298b72..c1ea4d1 100644
  }
  
  int mt7996_register_device(struct mt7996_dev *dev)
-@@ -1935,6 +1948,8 @@ void mt7996_cleanup_device(struct mt7996_dev *dev)
+@@ -1935,6 +1948,7 @@ void mt7996_cleanup_device(struct mt7996_dev *dev)
  	int err;
  
  	mt7996_set_hw_init_done(dev, false);
 +	mt7996_stop_recovery(dev);
-+	cancel_work_sync(&dev->init_work);
  	cancel_work_sync(&dev->dump_work);
  	cancel_work_sync(&dev->wed_rro.work);
  	cancel_work_sync(&dev->reset_work);
@@ -207,10 +206,10 @@ diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
 index 65316fc..187259d 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -688,6 +688,9 @@ struct mt7996_dev {
- 	struct mac_address radio_addrs[MT7996_MAX_RADIOS];
+@@ -687,6 +687,9 @@ struct mt7996_dev {
  
  	struct mt7996_hif *hif2;
+ 	struct device *hif2_dev;
 +	int irq, hif2_irq;
 +	spinlock_t recovery_lock;
 +	bool removing;
@@ -230,7 +229,7 @@ diff --git a/mt7996/pci.c b/mt7996/pci.c
 index 39ae73d..5ba06e1 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
-@@ -146,6 +146,9 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
+@@ -140,6 +140,9 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  		return PTR_ERR(dev);
  
  	mdev = &dev->mt76;
@@ -238,7 +237,7 @@ index 39ae73d..5ba06e1 100644
 +	dev->hif2_irq = -1;
 +	mdev->tx_napi_registered = false;
  	mt7996_wfsys_reset(dev);
- 	hif2 = mt7996_pci_init_hif2(pdev);
+ 	hif2 = mt7996_pci_init_hif2(pdev, &dev->hif2_dev);
  	dev->hif2 = hif2;
 @@ -169,6 +172,7 @@ static int mt7996_pci_probe(struct pci_dev *pdev,
  			       IRQF_SHARED, KBUILD_MODNAME, dev);
@@ -280,16 +279,21 @@ index 39ae73d..5ba06e1 100644
  		pci_free_irq_vectors(pdev);
  free_device:
 +	mt7996_irq_cleanup(dev);
- 	mt7996_put_hif2(dev->hif2);
+ 	put_device(dev->hif2_dev);
  	mt76_free_device(&dev->mt76);
  
-@@ -261,8 +266,9 @@ static void mt7996_pci_remove(struct pci_dev *pdev)
- 		return;
+@@ -243,10 +248,14 @@ static void mt7996_pci_remove(struct pci_dev *pdev)
+ 	struct device *hif2_dev;
  
+ 	mdev = pci_get_drvdata(pdev);
++	if (!mdev)
++		return;
++
  	dev = container_of(mdev, struct mt7996_dev, mt76);
-+	mt7996_cleanup_device(dev);
- 	mt7996_put_hif2(dev->hif2);
+ 	hif2_dev = dev->hif2_dev;
 -	mt7996_unregister_device(dev);
++	mt7996_cleanup_device(dev);
+ 	put_device(hif2_dev);
 +	mt76_free_device(mdev);
  }
  

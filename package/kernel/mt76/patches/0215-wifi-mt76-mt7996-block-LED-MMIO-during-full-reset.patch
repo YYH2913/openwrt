@@ -104,9 +104,9 @@ index c1ea4d1..b549416 100644
  	mt7996_set_hw_init_done(dev, false);
  	mt7996_stop_recovery(dev);
 +	mt7996_led_block(dev, true);
- 	cancel_work_sync(&dev->init_work);
  	cancel_work_sync(&dev->dump_work);
  	cancel_work_sync(&dev->wed_rro.work);
+ 	cancel_work_sync(&dev->reset_work);
 diff --git a/mt7996/mac.c b/mt7996/mac.c
 index ffba1f9..5bcb712 100644
 --- a/mt7996/mac.c
@@ -143,8 +143,9 @@ diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
 index ffdf982..f4e637d 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -690,6 +690,15 @@ struct mt7996_dev {
+@@ -688,7 +688,16 @@ struct mt7996_dev {
  	struct mt7996_hif *hif2;
+ 	struct device *hif2_dev;
  	int irq, hif2_irq;
  	spinlock_t recovery_lock;
 +	/* Serializes LED MMIO and its reset/teardown gate. */
