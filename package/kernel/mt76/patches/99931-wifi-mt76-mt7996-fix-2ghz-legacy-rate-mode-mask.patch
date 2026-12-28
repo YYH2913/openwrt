@@ -1,0 +1,50 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Fri, 25 Dec 2026 12:00:00 +0800
+Subject: [PATCH] wifi: mt76: mt7996: fix legacy rate mode selection
+
+In mt7996_mcu_sta_rate_ctrl_tlv(), masking supp_rate with
+mask->control[band].legacy happens after checking if (supp_rate).  If the
+mask clears all legacy rates on 5/6 GHz, MODE_OFDM is still advertised with
+an empty supp_ofdm_rate bitmap.
+
+In addition, the 2.4 GHz branch unconditionally sets MODE_CCK and only
+populates MODE_OFDM and supp_ofdm_rate when hweight32(supp_rate) > 4.  When
+CCK rates are masked out or a station advertises 4 or fewer sparse legacy
+rates containing OFDM bits (for example BIT(4)), OFDM rates are dropped
+while an empty MODE_CCK bit is advertised.
+
+Apply mask->control[band].legacy before testing supp_rate, and on 2.4 GHz
+derive MODE_CCK and MODE_OFDM directly from the non-zero CCK and OFDM
+sub-bitmaps.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+ mt7996/mcu.c | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -4456,18 +4456,18 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_b
+ 				CMD_CBW_320MHZ : link_sta->bandwidth;
+ 	ra->op_vht_rx_nss = link_sta->rx_nss ? link_sta->rx_nss - 1 : 0;
+ 
++	supp_rate &= mask->control[band].legacy;
+ 	if (supp_rate) {
+-		supp_rate &= mask->control[band].legacy;
+ 		ra->rate_len = hweight32(supp_rate);
+ 
+ 		if (band == NL80211_BAND_2GHZ) {
+-			ra->supp_mode = MODE_CCK;
+ 			ra->supp_cck_rate = supp_rate & GENMASK(3, 0);
++			if (ra->supp_cck_rate)
++				ra->supp_mode |= MODE_CCK;
+ 
+-			if (ra->rate_len > 4) {
++			ra->supp_ofdm_rate = supp_rate >> 4;
++			if (ra->supp_ofdm_rate)
+ 				ra->supp_mode |= MODE_OFDM;
+-				ra->supp_ofdm_rate = supp_rate >> 4;
+-			}
+ 		} else {
+ 			ra->supp_mode = MODE_OFDM;
+ 			ra->supp_ofdm_rate = supp_rate;

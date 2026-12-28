@@ -8,33 +8,45 @@ spatial stream to firmware and can leave a negotiated 2x2 EHT320 station
 using NSS1 rates under load.
 
 Populate the capability bandwidth separately from the current operating
-bandwidth and receive NSS.  Set the force flag only when the current mode is
-more restrictive than the negotiated capabilities.  Later NSS or bandwidth
-changes already cause mt7996_mcu_add_rate_ctrl() to rebuild this TLV.
+bandwidth and receive NSS, mapping IEEE80211_STA_RX_BW_320 to
+CMD_CBW_320MHZ for op_vht_chan_width as well as phy.bw.  Set the VHT
+op_mode force flag only when the current operating mode is strictly more
+restrictive than the negotiated capabilities and the operating bandwidth
+fits the 2-bit VHT Operating Mode field (< 320 MHz); for active 320 MHz
+EHT stations, STA_REC_EHT already clamps RX NSS without triggering
+firmware's 2-bit ucVhtOpMode bandwidth clamp (320 -> 160 MHz).  Later
+bandwidth or NSS changes already cause mt7996_mcu_add_rate_ctrl() to
+rebuild STA_REC_RA (and STA_REC_EHT on NSS changes).
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
-Assisted-by: Codex:GPT-5.6-sol
 ---
- mt7996/mcu.c | 14 +++++++++++---
- 1 file changed, 11 insertions(+), 3 deletions(-)
+ mt7996/mcu.c | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
 
-diff --git a/mt7996/mcu.c b/mt7996/mcu.c
-index 48fc5c0..83760a2 100644
 --- a/mt7996/mcu.c
 +++ b/mt7996/mcu.c
-@@ -4400,9 +4400,11 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7996_dev *dev,
- 			     struct mt7996_vif_link *link)
- {
- #define INIT_RCPI 180
-+	enum ieee80211_sta_rx_bandwidth cap_bw = ieee80211_link_sta_cap_bw(link_sta);
+@@ -4402,11 +4402,13 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_b
  	struct mt76_phy *mphy = mt76_vif_link_phy(&link->mt76);
  	struct cfg80211_bitrate_mask *mask = &link->bitrate_mask;
  	u32 cap = link_sta->sta->wme ? STA_CAP_WMM : 0;
-+	u8 cap_nss = ieee80211_link_sta_cap_nss(link_sta);
++	enum ieee80211_sta_rx_bandwidth cap_bw;
  	struct cfg80211_chan_def *chandef;
  	struct sta_rec_ra_uni *ra;
  	enum nl80211_band band;
-@@ -4423,11 +4425,17 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_buff *skb, struct mt7996_dev *dev,
+ 	struct tlv *tlv;
+ 	u32 supp_rate;
++	u8 cap_nss;
+ 
+ 	if (!mphy)
+ 		return;
+@@ -4415,16 +4417,26 @@ mt7996_mcu_sta_rate_ctrl_tlv(struct sk_b
+ 	chandef = &mphy->chandef;
+ 	band = chandef->chan->band;
+ 	supp_rate = link_sta->supp_rates[band];
++	cap_bw = ieee80211_link_sta_cap_bw(link_sta);
++	cap_nss = ieee80211_link_sta_cap_nss(link_sta);
+ 
+ 	ra->valid = true;
  	ra->auto_rate = true;
  	ra->phy_mode = mt76_connac_get_phy_mode(mphy, vif, band, link_sta);
  	ra->channel = chandef->chan->hw_value;
@@ -46,11 +58,13 @@ index 48fc5c0..83760a2 100644
 +		     CMD_CBW_320MHZ : cap_bw;
  	ra->mmps_mode = mt7996_mcu_get_mmps_mode(link_sta->smps_mode);
  
-+	ra->op_mode = cap_bw != link_sta->bandwidth ||
-+		      cap_nss != link_sta->rx_nss;
-+	ra->op_vht_chan_width = link_sta->bandwidth;
++	/* VHT operating mode cannot encode 320 MHz; STA_REC_EHT clamps RX NSS. */
++	ra->op_mode = link_sta->bandwidth < IEEE80211_STA_RX_BW_320 &&
++		      (cap_bw > link_sta->bandwidth ||
++		       cap_nss > link_sta->rx_nss);
++	ra->op_vht_chan_width = link_sta->bandwidth == IEEE80211_STA_RX_BW_320 ?
++				CMD_CBW_320MHZ : link_sta->bandwidth;
 +	ra->op_vht_rx_nss = link_sta->rx_nss ? link_sta->rx_nss - 1 : 0;
-+	ra->op_vht_rx_nss_type = 0;
 +
  	if (supp_rate) {
  		supp_rate &= mask->control[band].legacy;

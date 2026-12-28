@@ -1,0 +1,45 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Sat, 26 Dec 2026 12:00:00 +0800
+Subject: [PATCH] wifi: mt76: mt7996: fix 160 MHz BF dimensions on 320 MHz channels
+
+MT7996 firmware uses the primary STA_REC_BF nrow and ncol fields for
+explicit TX beamforming.  For 160 MHz peers, firmware normally promotes the
+160 MHz sounding dimensions stored in the low nibbles of nrow_gt_bw80 and
+ncol_gt_bw80 into nrow and ncol.
+
+However, firmware build 20260721 only performs this swap when the radio
+operates at 160 MHz or 80+80 MHz and skips it when the radio operates on a
+320 MHz channel, leaving the <=80 MHz dimensions in use for 160 MHz HE and
+EHT peers.
+
+For explicit beamforming when the PHY's main operating channel
+(main_chandef) is 320 MHz and the peer operates at 160 MHz with non-zero
+160 MHz sounding rows, promote the clamped 160 MHz dimensions into nrow and
+ncol before computing mem_20m and write the clamped column back into
+ncol_gt_bw80 so both current firmware (which skips the swap) and firmware
+performing the low-nibble swap observe the same 160 MHz dimensions.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+ mt7996/mcu.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -3964,6 +3964,16 @@ mt7996_mcu_sta_bfer_tlv(struct mt7996_de
+ 	else
+ 		return true;
+ 
++	/* Firmware skips the 160 MHz BF dimension swap on 320 MHz channels. */
++	if (ebf &&
++	    phy->mt76->main_chandef.width == NL80211_CHAN_WIDTH_320 &&
++	    link_sta->bandwidth == IEEE80211_STA_RX_BW_160 &&
++	    bf->nrow_gt_bw80) {
++		bf->nrow = bf->nrow_gt_bw80;
++		bf->ncol = min_t(u8, bf->ncol_gt_bw80, bf->nrow);
++		bf->ncol_gt_bw80 = bf->ncol;
++	}
++
+ 	bf->bf_cap = ebf ? EBF_MODE : (dev->ibf ? IBF_MODE : 0);
+ 	tx_ant = hweight16(phy->mt76->chainmask) - 1;
+ 	if (is_mt7992(&dev->mt76) && tx_ant == 4)

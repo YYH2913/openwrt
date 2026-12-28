@@ -1,25 +1,48 @@
 From: Yanghan Ye <yyh94306@gmail.com>
+Date: Sat, 26 Dec 2026 12:00:00 +0800
 Subject: [PATCH] wifi: mt76: bind NPU rate hits after mac80211 delivery
 
-Carry the NPU descriptor slot through RX conversion. Submit only frames
-mac80211 actually delivered on an AP or AP-VLAN netdev, after its station
-and intra-BSS checks. Revoke station bindings on deauthorization, removal
-and link changes.
+Carry the NPU descriptor slot through RX conversion. Submit only unicast
+frames mac80211 actually delivered on an AP or AP-VLAN netdev, after its
+station and intra-BSS checks, and defer the PPE lookup until after
+releasing dev->rx_lock so synchronous NPU mailbox commits do not stall
+concurrent RX queues and TX status completions. Keep already-deaggregated
+NPU frames out of software BA reordering so reorder_time cannot alias
+npu_foe, and revoke station-MAC-indexed RX bridge subflow bindings on
+deauthorization, removal and link changes.
 
 Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
-Assisted-by: Codex:GPT-6.2-astra
-diff --git a/mac80211.c b/mac80211.c
-index 76f34ae..4d12f8d 100644
+---
+ mac80211.c    | 71 ++++++++++++++++++++++++++++++++++++++++++---------
+ mt76.h        | 23 +++++++++++++----
+ mt7996/mac.c  |  9 ++++---
+ mt7996/main.c | 25 +++++++++++++-----
+ npu.c         | 44 +++++++++++++++++++------------
+ 5 files changed, 130 insertions(+), 42 deletions(-)
+
 --- a/mac80211.c
 +++ b/mac80211.c
-@@ -1869,11 +1869,37 @@ mt76_check_sta(struct mt76_dev *dev, struct sk_buff *skb)
+@@ -1869,11 +1869,55 @@ mt76_check_sta(struct mt76_dev *dev, str
  	ieee80211_sta_ps_transition(sta, ps);
  }
  
 -void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
 -		      struct napi_struct *napi)
++#ifdef CONFIG_MT76_NPU
++struct mt76_npu_ppe_cb {
++	u16 foe;
++};
++
++static inline struct mt76_npu_ppe_cb *mt76_npu_ppe_cb(struct sk_buff *skb)
++{
++	BUILD_BUG_ON(sizeof(struct mt76_npu_ppe_cb) > sizeof(skb->cb));
++	return (struct mt76_npu_ppe_cb *)skb->cb;
++}
++#endif
++
 +static void mt76_rx_deliver(struct mt76_dev *dev, struct sk_buff *skb,
-+			    struct list_head *list, bool amsdu_more)
++			    struct list_head *list, bool amsdu_more,
++			    bool *npu_ppe)
  {
  	struct ieee80211_sta *sta;
  	struct ieee80211_hw *hw;
@@ -34,14 +57,18 @@ index 76f34ae..4d12f8d 100644
 +		IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
 +	ieee80211_rx_list(hw, sta, skb, list);
 +#ifdef CONFIG_MT76_NPU
-+	/* Internal forwards and drops never reach this list. The accepted
-+	 * skb already carries its station's actual AP or AP-VLAN netdev.
++	/* Exclusively forwarded frames and drops never reach this list.
++	 * Accepted frames carry their station's AP or AP-VLAN netdev and a
++	 * zeroed skb->cb from ieee80211_deliver_skb_to_local_stack(). Defer
++	 * the PPE check until dev->rx_lock is released.
 +	 */
 +	if (foe && list->prev != last) {
 +		struct sk_buff *rx = list_last_entry(list, struct sk_buff, list);
 +
-+		if (rx == skb)
-+			mt76_npu_check_ppe(dev, rx, foe - 1);
++		if (rx == skb) {
++			mt76_npu_ppe_cb(rx)->foe = foe;
++			*npu_ppe = true;
++		}
 +	}
 +#endif
 +}
@@ -50,9 +77,10 @@ index 76f34ae..4d12f8d 100644
 +		      struct napi_struct *napi)
 +{
  	struct sk_buff *skb, *tmp;
++	bool npu_ppe = false;
  	LIST_HEAD(list);
  
-@@ -1896,10 +1922,7 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+@@ -1896,10 +1940,7 @@ void mt76_rx_complete(struct mt76_dev *d
  		}
  
  		skb_shinfo(skb)->frag_list = NULL;
@@ -60,11 +88,11 @@ index 76f34ae..4d12f8d 100644
 -		if (nskb)
 -			IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
 -		ieee80211_rx_list(hw, sta, skb, &list);
-+		mt76_rx_deliver(dev, skb, &list, !!nskb);
++		mt76_rx_deliver(dev, skb, &list, !!nskb, &npu_ppe);
  
  		/* subsequent amsdu frames */
  		while (nskb) {
-@@ -1911,10 +1934,7 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
+@@ -1911,12 +1952,22 @@ void mt76_rx_complete(struct mt76_dev *d
  			if (only_monitor)
  				status->flag |= RX_FLAG_ONLY_MONITOR;
  
@@ -72,12 +100,40 @@ index 76f34ae..4d12f8d 100644
 -			if (nskb)
 -				IEEE80211_SKB_RXCB(skb)->flag |= RX_FLAG_AMSDU_MORE;
 -			ieee80211_rx_list(hw, sta, skb, &list);
-+			mt76_rx_deliver(dev, skb, &list, !!nskb);
++			mt76_rx_deliver(dev, skb, &list, !!nskb, &npu_ppe);
  		}
  	}
  	spin_unlock(&dev->rx_lock);
-diff --git a/mt76.h b/mt76.h
-index 272e99b..6639eed 100644
++
++#ifdef CONFIG_MT76_NPU
++	if (npu_ppe) {
++		list_for_each_entry(skb, &list, list) {
++			u16 foe = mt76_npu_ppe_cb(skb)->foe;
++
++			if (!foe)
++				continue;
++			mt76_npu_ppe_cb(skb)->foe = 0;
++			mt76_npu_check_ppe(dev, skb, foe - 1);
++		}
++	}
++#endif
+ 
+ 	if (!napi) {
+@@ -1936,9 +1987,12 @@ void mt76_rx_poll_complete(struct mt76_d
+ 	__skb_queue_head_init(&frames);
+ 
+ 	while ((skb = __skb_dequeue(&dev->rx_skb[q])) != NULL) {
++		const struct mt76_rx_status *status = (void *)skb->cb;
++
+ 		mt76_check_sta(dev, skb);
+-		if ((mt76_is_mmio(dev) &&
+-		     mtk_wed_device_active(&dev->mmio.wed) &&
++		if (status->npu_deagg ||
++		    (mt76_is_mmio(dev) &&
++		     mtk_wed_device_active(&dev->mmio.wed) &&
+ 		     mtk_wed_get_rx_capa(&dev->mmio.wed)) ||
+ 		    mt76_npu_device_active(dev))
+ 			__skb_queue_tail(&frames, skb);
 --- a/mt76.h
 +++ b/mt76.h
 @@ -811,7 +811,13 @@ struct mt76_rx_status {
@@ -95,19 +151,21 @@ index 272e99b..6639eed 100644
  
  	u32 ampdu_ref;
  	u32 timestamp;
-@@ -1887,8 +1893,9 @@ int mt76_testmode_set_state(struct mt76_phy *phy, enum mt76_testmode_state state
+@@ -1887,8 +1893,11 @@ int mt76_testmode_set_state(struct mt76_
  int mt76_testmode_alloc_skb(struct mt76_phy *phy, u32 len);
  
  #ifdef CONFIG_MT76_NPU
 -void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
 -			u32 info);
-+void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb, u32 info, bool station);
++void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb, u32 info,
++		      bool station);
 +void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb, u16 hash);
-+void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif, const u8 *addr);
++void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif,
++			const u8 *addr);
  int mt76_npu_dma_add_buf(struct mt76_phy *phy, struct mt76_queue *q,
  			 struct sk_buff *skb, struct mt76_queue_buf *buf,
  			 void *txwi_ptr);
-@@ -1913,8 +1920,13 @@ int mt76_npu_send_txrx_addr_wait(struct mt76_dev *dev, int ifindex,
+@@ -1913,8 +1922,14 @@ int mt76_npu_send_txrx_addr_wait(struct
  				 u32 o_status_addr, u32 o_count_addr,
  				 unsigned long deadline);
  #else
@@ -118,16 +176,15 @@ index 272e99b..6639eed 100644
 +{
 +}
 +
-+static inline void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif,
++static inline void mt76_npu_flush_sta(struct mt76_dev *dev,
++				      struct ieee80211_vif *vif,
 +				      const u8 *addr)
  {
  }
  
-diff --git a/mt7996/mac.c b/mt7996/mac.c
-index 826465f..5451dd6 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -630,10 +630,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *dev, enum mt76_rxq_id q,
+@@ -630,10 +630,13 @@ mt7996_mac_fill_rx(struct mt7996_dev *de
  		if (rxd1 & MT_RXD1_NORMAL_GROUP_4)
  			status->no_flow_learn =
  				mt7996_mac_rx_no_flow_learn(fc, qos_ctl);
@@ -144,11 +201,9 @@ index 826465f..5451dd6 100644
  	}
  
  	if (rxv && !(status->flag & RX_FLAG_8023)) {
-diff --git a/mt7996/main.c b/mt7996/main.c
-index 7f8bafe..2a71eb3 100644
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
-@@ -2299,7 +2299,7 @@ mt7996_mac_sta_add(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+@@ -2299,7 +2299,7 @@ mt7996_mac_sta_add(struct mt7996_dev *de
  
  	msta->deflink_id = IEEE80211_LINK_UNSPECIFIED;
  	msta->seclink_id = IEEE80211_LINK_UNSPECIFIED;
@@ -157,7 +212,7 @@ index 7f8bafe..2a71eb3 100644
  	msta->peer_mld_links = 0;
  	msta->tx_released_links = 0;
  	msta->ba_tx_mask = 0;
-@@ -2805,7 +2805,7 @@ mt7996_mac_sta_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+@@ -2805,7 +2805,7 @@ mt7996_mac_sta_event(struct mt7996_dev *
  
  	switch (ev) {
  	case MT76_STA_EVENT_ASSOC:
@@ -166,7 +221,7 @@ index 7f8bafe..2a71eb3 100644
  		/* a hardware restart replays the association with no
  		 * sta_set_4addr, and the first STA_REC_RA after the last
  		 * CONNECT put the links other than the setup link into power
-@@ -2821,11 +2821,11 @@ mt7996_mac_sta_event(struct mt7996_dev *dev, struct ieee80211_vif *vif,
+@@ -2821,11 +2821,11 @@ mt7996_mac_sta_event(struct mt7996_dev *
  						     &msta->neg_ttlm);
  		break;
  	case MT76_STA_EVENT_AUTHORIZE:
@@ -180,7 +235,7 @@ index 7f8bafe..2a71eb3 100644
  		msta->peer_mld_links = 0;
  		WRITE_ONCE(msta->neg_ttlm.valid, false);
  		mt7996_mac_sta_clear_connected(dev, msta);
-@@ -3159,6 +3159,7 @@ mt7996_mac_sta_change_links(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -3159,6 +3159,7 @@ mt7996_mac_sta_change_links(struct ieee8
  out:
  	mt7996_sta_scs_sync(dev, sta);
  	mt7996_sta_epcs_sync(dev, (struct mt7996_sta *)sta->drv_priv);
@@ -188,7 +243,7 @@ index 7f8bafe..2a71eb3 100644
  	mutex_unlock(&dev->mt76.mutex);
  
  	return ret;
-@@ -3245,16 +3246,19 @@ mt7996_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -3245,16 +3246,19 @@ mt7996_sta_state(struct ieee80211_hw *hw
  		return mt7996_mac_sta_add(dev, vif, sta);
  
  	if (old_state == IEEE80211_STA_NONE &&
@@ -210,7 +265,7 @@ index 7f8bafe..2a71eb3 100644
  		mutex_unlock(&dev->mt76.mutex);
  
  		return 0;
-@@ -4551,6 +4555,9 @@ mt7996_flow_offload_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -4551,6 +4555,9 @@ mt7996_flow_offload_flush(struct ieee802
  	struct mtk_wed_device *rx_wed = &dev->mt76.mmio.wed;
  	int i, n;
  
@@ -220,7 +275,7 @@ index 7f8bafe..2a71eb3 100644
  	n = mt7996_sta_flow_wcids(dev, sta, wcid);
  	for (i = 0; i < n; i++) {
  		mtk_wed_device_flow_flush(wcid[i].wed, wcid[i].idx, fn, match);
-@@ -4617,6 +4624,11 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
+@@ -4617,6 +4624,11 @@ mt7996_net_fill_forward_path(struct ieee
  	struct mt7996_vif_link *link;
  	struct mtk_wed_device *wed;
  
@@ -232,25 +287,24 @@ index 7f8bafe..2a71eb3 100644
  	link = mt7996_vif_link(dev, vif, msta->deflink_id);
  	if (!link)
  		return -EIO;
-diff --git a/npu.c b/npu.c
-index b7f1118..038eb1a 100644
 --- a/npu.c
 +++ b/npu.c
-@@ -8,6 +8,7 @@
+@@ -6,6 +6,7 @@
+ #include <linux/jhash.h>
+ #include <linux/kernel.h>
  #include <net/flow_offload.h>
++#include <net/netevent.h>
  #include <net/pkt_cls.h>
  
-+#include <net/netevent.h>
  #include "mt76.h"
- #include "dma.h"
- #include "mt76_connac.h"
-@@ -171,33 +172,45 @@ static int mt76_npu_rx_process_entry(struct napi_struct *napi)
+@@ -171,33 +172,50 @@ static int mt76_npu_rx_process_entry(str
  	return 0;
  }
  
 -void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
 -			u32 info)
-+void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb, u32 info, bool station)
++void mt76_npu_rx_info(struct mt76_dev *dev, struct sk_buff *skb, u32 info,
++		      bool station)
  {
 -	struct airoha_ppe_dev *ppe_dev;
 -	u16 reason, hash;
@@ -265,7 +319,8 @@ index b7f1118..038eb1a 100644
 -	rcu_read_lock();
 +	skb_set_hash(skb, jhash_1word(hash, 0), PKT_HASH_TYPE_L4);
 +	if (station &&
-+	    FIELD_GET(NPU_RX_DMA_CRSN_MASK, info) == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
++	    FIELD_GET(NPU_RX_DMA_CRSN_MASK, info) ==
++	    PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
 +		status->npu_foe = hash + 1;
 +}
 +EXPORT_SYMBOL_GPL(mt76_npu_rx_info);
@@ -273,7 +328,8 @@ index b7f1118..038eb1a 100644
 -	ppe_dev = rcu_dereference(dev->mmio.ppe_dev);
 -	if (!ppe_dev)
 -		goto out;
-+void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif, const u8 *addr)
++void mt76_npu_flush_sta(struct mt76_dev *dev, struct ieee80211_vif *vif,
++			const u8 *addr)
 +{
 +	struct wireless_dev *wdev = ieee80211_vif_to_wdev(vif);
  
@@ -291,8 +347,10 @@ index b7f1118..038eb1a 100644
 +	struct wireless_dev *wdev = skb->dev->ieee80211_ptr;
 +	struct airoha_ppe_dev *ppe_dev;
 +
-+	if (!wdev || wdev->netdev != skb->dev ||
-+	    (wdev->iftype != NL80211_IFTYPE_AP && wdev->iftype != NL80211_IFTYPE_AP_VLAN))
++	if (is_multicast_ether_addr(eth_hdr(skb)->h_dest) ||
++	    !wdev || wdev->netdev != skb->dev ||
++	    (wdev->iftype != NL80211_IFTYPE_AP &&
++	     wdev->iftype != NL80211_IFTYPE_AP_VLAN))
 +		return;
  
 -	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
