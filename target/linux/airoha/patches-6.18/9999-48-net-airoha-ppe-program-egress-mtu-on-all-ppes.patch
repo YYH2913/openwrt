@@ -1,0 +1,90 @@
+From: Yanghan Ye <yyh94306@gmail.com>
+Subject: [PATCH] net: airoha: ppe: program egress MTU across all PPE instances
+
+REG_PPE_MTU(ppe_id, index) configures the egress MTU check evaluated by
+ingress PPE instance ppe_id when forwarding packets toward egress port
+index. Previously, airoha_ppe_set_xmit_frame_size() only updated the
+single PPE corresponding to the device's own ingress path and filtered
+port siblings by that same PPE.
+
+On dual-PPE SoCs (EN7581), cross-PPE flows are evaluated by the opposite
+PPE:
+- LAN/Wi-Fi -> WAN upload enters PPE0 and checks REG_PPE_MTU(0, 2)
+- WAN -> wired LAN download enters PPE1 and checks REG_PPE_MTU(1, 1)
+  and REG_PPE_MTU(1, 7)
+
+In addition, the EN7581 NPU firmware initializes REG_PPE_MTU(*, 7)
+(GDM4) to 0 bytes, leaving WAN -> GDM4 download offload permanently
+failing with EXCEED_MTU because GDM4 only ever updated PPE0.
+
+Aggregate running MTUs per PPE egress slot across all siblings on the
+port and write REG_PPE_MTU(i, index) across all eth->soc->num_ppe
+instances. For non-DSA WAN devices on GDM3/GDM4 that forward uplink
+traffic via GDM2 loopback (pse_port = 2), program index 2 separately
+without inflating the direct physical port threshold.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -167,35 +167,48 @@ void airoha_ppe_set_xmit_frame_size(stru
+ {
+ 	struct airoha_gdm_port *port = dev->port;
+ 	struct airoha_eth *eth = dev->eth;
+-	int i, ppe_id, index;
+-	u32 len = 0;
++	u32 len = 0, wan_len = 0;
++	int i, index;
+ 
+ 	ASSERT_RTNL();
+ 
+-	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
+ 	for (i = 0; i < ARRAY_SIZE(port->devs); i++) {
+ 		struct airoha_gdm_dev *d = port->devs[i];
+ 		struct net_device *netdev;
+-		int d_ppe_id;
+ 
+ 		if (!d)
+ 			continue;
+ 
+-		d_ppe_id = !airoha_is_lan_gdm_dev(d) &&
+-			   airoha_ppe_is_enabled(eth, 1);
+-		if (d_ppe_id != ppe_id)
++		netdev = netdev_from_priv(d);
++		if (!netif_running(netdev))
+ 			continue;
+ 
+-		netdev = netdev_from_priv(d);
+-		if (netif_running(netdev))
+-			len = max_t(u32, len, netdev->mtu);
++		if (port->id > AIROHA_GDM2_IDX &&
++		    !airoha_is_lan_gdm_dev(d)) {
++			wan_len = max_t(u32, wan_len, netdev->mtu);
++			if (!netdev_uses_dsa(netdev))
++				continue;
++		}
++
++		len = max_t(u32, len, netdev->mtu);
+ 	}
+ 	len += VLAN_ETH_HLEN;
+ 
++	/* PPE MTU registers pack 8 entries (0..7); GDM4 uses slot 7 rather
++	 * than FE_PSE_PORT_GDM4 (9). Every PPE can forward to this egress
++	 * port, so update all physical PPE instances.
++	 */
+ 	index = port->id == AIROHA_GDM4_IDX ? 7 : port->id;
+-	airoha_fe_rmw(eth, REG_PPE_MTU(ppe_id, index),
+-		      FP_EGRESS_MTU_MASK(index),
+-		      __field_prep(FP_EGRESS_MTU_MASK(index), len));
++	for (i = 0; i < eth->soc->num_ppe; i++) {
++		airoha_fe_rmw(eth, REG_PPE_MTU(i, index),
++			      FP_EGRESS_MTU_MASK(index),
++			      __field_prep(FP_EGRESS_MTU_MASK(index), len));
++		if (wan_len && port->id > AIROHA_GDM2_IDX)
++			airoha_fe_rmw(eth, REG_PPE_MTU(i, AIROHA_GDM2_IDX),
++				      FP_EGRESS_MTU_MASK(AIROHA_GDM2_IDX),
++				      __field_prep(FP_EGRESS_MTU_MASK(AIROHA_GDM2_IDX),
++						   wan_len + VLAN_ETH_HLEN));
++	}
+ }
+ 
+ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
