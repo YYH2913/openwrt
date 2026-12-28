@@ -1,0 +1,36 @@
+{
+  "name": "bf_muru",
+  "target": "wm",
+  "description": "Fixes EHT MU-MIMO isolation (openwrt/mt76#1220), sticky post-degroup fgSU_MU/ndp_rate, and EHT muruDelStaRec counter leak.",
+  "sources": ["bf_muru.c"],
+  "hooks": [
+    {
+      "type": "callsite_hook",
+      "name": "muru_mum_add_user",
+      "callsite": "cs_muru_mum_add_user",
+      "expect_target": "wm_muru_mum_add_user",
+      "handler": "overlay_muru_mum_add_user"
+    },
+    {
+      "type": "callsite_hook",
+      "name": "muru_mum_degroup",
+      "callsite": "cs_muru_mum_degroup",
+      "expect_target": "wm_muru_mum_degroup",
+      "handler": "overlay_muru_mum_degroup"
+    },
+    {
+      "type": "callsite_hook",
+      "name": "muru_del_sta_rec_1",
+      "callsite": "cs_muru_del_sta_rec_1",
+      "expect_target": "wm_muru_del_sta_rec",
+      "handler": "overlay_muru_del_sta_rec"
+    },
+    {
+      "type": "callsite_hook",
+      "name": "muru_del_sta_rec_2",
+      "callsite": "cs_muru_del_sta_rec_2",
+      "expect_target": "wm_muru_del_sta_rec",
+      "handler": "overlay_muru_del_sta_rec"
+    }
+  ]
+}

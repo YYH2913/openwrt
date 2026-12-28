@@ -1,0 +1,231 @@
+{
+  "profile": "mt7996_20260721",
+  "description": "MediaTek MT7996 WM/WA firmware build 20260721 (openwrt/mt76 2026-12-09)",
+  "isa": {
+    "arch": "rv32imac",
+    "abi": "ilp32",
+    "vendor_toolchain": "GCC: (2020-09-02_nds32le-elf-mculib-v5-532904c2315e) 7.4.0",
+    "extensions": ["XAndesPerf(0x5b)", "XAndesV5-GP(0x0b,0x2b)", "AndesPushPop(0x9xxx)"]
+  },
+  "images": {
+    "wm": {
+      "filename": "mt7996_wm.bin",
+      "build_date": "20260721003035",
+      "size": 2666168,
+      "sha256": "99020e57ff91fdee09b833f9d35f97ff70722d0ef32fa8b02f70c8d3c6f95592",
+      "entry": "0x00916400",
+      "main_entry": "0x00917878",
+      "gp_base": null,
+      "code_ranges": [
+        {"name": "wm_r0_text", "region": 0, "start": "0x00916400", "end": "0x00937b00"},
+        {"name": "wm_r2_text", "region": 2, "start": "0xe0088000", "end": "0xe01396e0"},
+        {"name": "wm_r8_text", "region": 8, "start": "0xe0031800", "end": "0xe005a4e0"}
+      ],
+      "protected_ranges": [
+        {"name": "wm_copy_src", "start": "0x0220faa4", "end": "0x022240c0"},
+        {"name": "wm_copy_dst", "start": "0x02210c40", "end": "0x0222525c"},
+        {"name": "wm_bss1", "start": "0x0220faa4", "end": "0x02210c40"},
+        {"name": "wm_bss2", "start": "0x02225260", "end": "0x0222a4b8"},
+        {"name": "wm_bss3", "start": "0xe0153540", "end": "0xe01fd280"}
+      ],
+      "arenas": {
+        "text": {
+          "region": 2,
+          "start": "0xe01396e0",
+          "end": "0xe013b800",
+          "note": "8,480 bytes of zeroed, zero-reference executable space inside r2 (within +/-1 MiB of all r2 functions; excludes r0 refs at 0xe013ba04/0b)"
+        },
+        "data": {
+          "region": 3,
+          "start": "0xe01fd280",
+          "end": "0xe01fe800",
+          "note": "5,504 bytes of zeroed, zero-reference RW RAM inside r3 after BSS3 end (0xe01fd280) and before first post-BSS ref (0xe01fe82f)"
+        }
+      },
+      "dispatch_tables": {
+        "starec_tbl": {
+          "addr": "0xe013fcb0",
+          "end": "0xe013fdf8",
+          "format": "tag_handler_u32_pair",
+          "count": 41,
+          "slots": {
+            "STA_REC_BASIC":        {"tag": "0x00", "slot": "0xe013fcb4", "orig": "0xe00957dc"},
+            "STA_REC_HT":           {"tag": "0x09", "slot": "0xe013fcbc", "orig": "0xe0093124"},
+            "STA_REC_VHT":          {"tag": "0x0a", "slot": "0xe013fcc4", "orig": "0xe009320e"},
+            "STA_REC_HE":           {"tag": "0x0e", "slot": "0xe013fccc", "orig": "0xe009473c"},
+            "STA_REC_HE_6G":        {"tag": "0x17", "slot": "0xe013fcd4", "orig": "0xe0093662"},
+            "STA_REC_HE_V2":        {"tag": "0x19", "slot": "0xe013fcdc", "orig": "0xe0094824"},
+            "STA_REC_EML_OP":       {"tag": "0x29", "slot": "0xe013fce4", "orig": "0xe0093d08"},
+            "STA_REC_MLD":          {"tag": "0x20", "slot": "0xe013fcec", "orig": "0xe00936ee"},
+            "STA_REC_MLD_OFF":      {"tag": "0x23", "slot": "0xe013fcf4", "orig": "0xe0095de6"},
+            "STA_REC_EHT_MLD":      {"tag": "0x21", "slot": "0xe013fcfc", "orig": "0xe00940a0"},
+            "STA_REC_EHT":          {"tag": "0x22", "slot": "0xe013fd04", "orig": "0xe00960f4"},
+            "STA_REC_HW_AMSDU":     {"tag": "0x0f", "slot": "0xe013fd0c", "orig": "0xe0094cf4"},
+            "STA_REC_RA":           {"tag": "0x01", "slot": "0xe013fd14", "orig": "0xe0104d7a"},
+            "STA_REC_RA_UPDATE":    {"tag": "0x03", "slot": "0xe013fd1c", "orig": "0xe0105226"},
+            "STA_REC_BF":           {"tag": "0x04", "slot": "0xe013fd24", "orig": "0xe00e9f00"},
+            "STA_REC_AMSDU":        {"tag": "0x05", "slot": "0xe013fd2c", "orig": "0x00000000"},
+            "STA_REC_WTBL_PS":      {"tag": "0x0d", "slot": "0xe013fd4c", "orig": "0xe009f154"},
+            "STA_REC_KEY_V2":       {"tag": "0x11", "slot": "0xe013fd5c", "orig": "0xe0093376"},
+            "STA_REC_MURU":         {"tag": "0x12", "slot": "0xe013fd74", "orig": "0xe013507e"},
+            "STA_REC_BFEE":         {"tag": "0x14", "slot": "0xe013fd7c", "orig": "0xe00e957c"},
+            "STA_REC_PHY":          {"tag": "0x15", "slot": "0xe013fd84", "orig": "0xe00932ce"},
+            "STA_REC_BA":           {"tag": "0x06", "slot": "0xe013fd8c", "orig": "0xe0094afa"},
+            "STA_REC_STATE":        {"tag": "0x07", "slot": "0xe013fd94", "orig": "0xe0092d98"},
+            "STA_REC_MANUAL_PAUSE": {"tag": "0x46", "slot": "0xe013fde4", "orig": "0xe0092e14"},
+            "STA_REC_EXT_96":       {"tag": "0x60", "slot": "0xe013fdf4", "orig": "0xe0092d9c"}
+          }
+        },
+        "peer_mld_tbl": {
+          "addr": "0xe014c550",
+          "end": "0xe014c578",
+          "format": "tag_handler_u32_pair",
+          "count": 5,
+          "slots": {
+            "PEER_MLD_NT2LM_REQ": {"tag": "0x00", "slot": "0xe014c554", "orig": "0xe00f174e"},
+            "PEER_MLD_INFO":      {"tag": "0x01", "slot": "0xe014c55c", "orig": "0xe00f1962"},
+            "PEER_MLD_CAP":       {"tag": "0x02", "slot": "0xe014c564", "orig": "0xe00f1c0a"},
+            "PEER_MLD_TTLM":      {"tag": "0x03", "slot": "0xe014c56c", "orig": "0xe00f1cfe"},
+            "PEER_MLD_EML":       {"tag": "0x04", "slot": "0xe014c574", "orig": "0xe00f1e10"}
+          }
+        },
+        "rro_switch_tbl": {
+          "addr": "0xe013e700",
+          "format": "intra_func_switch_u32",
+          "count": 7,
+          "note": "Intra-function jump targets inside whRroUniCmdHandler; hook callees via callsite_hook/func_hook instead of replacing switch slots directly"
+        }
+      },
+      "symbols": {
+        "wm_log_set_level":            "0xe00ab0de",
+        "wm_log_printf":               "0xe00aaf6c",
+        "wm_get_starec_raw":           "0xe0093004",
+        "wm_get_starec":               "0xe0093032",
+        "wm_get_band_cap":             "0xe00cf2da",
+        "wm_get_sta_nss":              "0xe00ebb02",
+        "wm_start_timer":              "0xe008b528",
+        "wm_dbg_log_code":             "0xe00efd20",
+
+        "wm_rom_assert_ptr":           "0x0081ac00",
+        "wm_rom_udelay_ptr":           "0x0081ac14",
+        "wm_rom_get_tick_ptr":         "0x0081ac4c",
+        "wm_rom_irq_reg_ptr":          "0x0081acfc",
+        "wm_rom_irq_clear_ptr":        "0x0081ad00",
+        "wm_rom_irq_disable_ptr":      "0x0081ad04",
+        "wm_rom_irq_type_ptr":         "0x0081ad08",
+        "wm_rom_irq_enable_ptr":       "0x0081ad0c",
+        "wm_rom_memset_ptr":           "0x0081b448",
+        "wm_rom_irq_save_ptr":         "0x0081c090",
+        "wm_rom_irq_restore_ptr":      "0x0081c094",
+        "wm_rom_rro_disconnect_ba_ptr":"0x0081c310",
+
+        "wm_get_starec_bf":            "0xe00ea5e4",
+        "wm_bf_set_su_mu":             "0x00920eb2",
+        "wm_bf_set_ndp_rate":          "0xe00eb290",
+        "wm_bf_adjust_bw_gt80_nr_nc":  "0xe00e9e68",
+        "wm_bf_snd_flags":             "0xe0202a42",
+        "wm_muru_get_bss_mu_cap":      "0x0092e952",
+        "wm_muru_get_sta_mu_cap":      "0x0092e96c",
+        "wm_muru_get_band_by_wcid":    "0x0092feb8",
+        "wm_muru_mum_add_user":        "0xe00fd636",
+        "wm_muru_mum_add_user_to_pool":"0xe00fd188",
+        "wm_muru_mum_fsm":             "0xe00fd13c",
+        "wm_muru_mum_degroup":         "0xe00fcf24",
+        "wm_muru_del_sta_rec":         "0xe01361b2",
+        "wm_muru_db_ptr":              "0x02217324",
+        "wm_muru_ofdma_ctrl_ptr":      "0x02225128",
+        "wm_muru_mum_timer_ctx_ptr":   "0x0222513c",
+        "wm_muru_mum_timer_cb":        "0x0221c8dc",
+        "wm_muru_mum_ctrl":            "0xe020e708",
+
+        "wm_rro_del_entry_core":       "0xe011a0d6",
+        "wm_rro_delete_ba_all":        "0xe011a206",
+        "wm_rro_del_ba_session":       "0xe011a2d6",
+        "wm_rro_set_flush_timeout":    "0xe011a3c6",
+        "wm_rro_set_platform_type":    "0xe011abaa",
+        "wm_rro_set_bypass_mode":      "0xe011b338",
+        "wm_rro_set_txfree_path":      "0xe00d47d0",
+        "wm_rro_report_del_ba":        "0xe00907ec",
+        "wm_hal_get_field_ptr":        "0x0220e000",
+        "wm_rro_tid_tbl":              "0xe01f0c44",
+        "wm_rro_status_tbl":           "0xe01ef044",
+        "wm_rro_dbg_log_en":           "0xe0245338",
+        "wm_rro_str_disc_fail":        "0xe014ffc4",
+        "wm_rro_str_timeout":          "0xe014ff7c",
+        "wm_rro_str_set_del":          "0xe014ff38",
+        "wm_rro_str_del_ba_all":       "0xe01509f4",
+
+        "wm_pp_set_en_ctrl":           "0xe0101c3c",
+
+        "wm_cal_ctrl":                 "0xe0033484",
+        "wm_dpd_lut_restore":          "0xe00c1718",
+        "wm_memdpd_lut_map":           "0xe00bdb50",
+        "wm_cal_ch_cfg_tbl":           "0xe01a4430",
+
+        "wm_starec_array_base":        "0xe0164500",
+        "wm_starec_update_ra":         "0xe0104d7a",
+        "wm_starec_update_bf":         "0xe00e9f00",
+        "wm_starec_update_muru":       "0xe013507e",
+        "wm_starec_update_state":      "0xe0094afa",
+        "wm_starec_manual_pause":      "0xe0092e14",
+        "wm_starec_ignore_omctrl":     "0xe0092d9c",
+
+        "cs_rro_flush_timeout":        "0xe0090ab8",
+        "cs_muru_mum_add_user":        "0xe013545c",
+        "cs_muru_mum_degroup":         "0xe00fd16a",
+        "cs_muru_del_sta_rec_1":       "0xe0094f32",
+        "cs_muru_del_sta_rec_2":       "0xe009602e",
+        "cs_bf_adjust_bw_gt80_nr_nc":  "0xe00e9fd2",
+        "cs_rro_delete_ba_all_pri":    "0xe0094cbc",
+        "cs_rro_delete_ba_all_sec":    "0xe0094cc8",
+        "cs_pp_uni_cmd_set_en_ctrl":   "0xe0102024",
+        "cs_band_edge_dpd_restore":    "0xe00b6a10"
+      }
+    },
+    "wa": {
+      "filename": "mt7996_wa.bin",
+      "build_date": "20260721002917",
+      "size": 510064,
+      "sha256": "06106c918866c7ae3da47b27223da17030212a1a4adcb5c23871325291d06448",
+      "entry": "0x10000000",
+      "main_entry": "0x1001660c",
+      "gp_base": "0x10216800",
+      "code_ranges": [
+        {"name": "wa_r0_text", "region": 0, "start": "0x10000000", "end": "0x1001a090"},
+        {"name": "wa_r2_text", "region": 2, "start": "0xe0000000", "end": "0xe000462c"}
+      ],
+      "protected_ranges": [
+        {"name": "wa_bss", "start": "0x102050fc", "end": "0x1025623c"}
+      ],
+      "arenas": {
+        "text": {
+          "region": 0,
+          "start": "0x1001a090",
+          "end": "0x1001a0c0",
+          "note": "48 bytes of trailing zero space inside wa_r0 (for tiny trampolines only)"
+        }
+      },
+      "symbols": {
+        "wa_entry":          "0x10000000",
+        "wa_trap_vector":    "0x10000026",
+        "wa_set_boot_magic": "0x10000042",
+        "wa_bss_clear":      "0x10000068",
+        "wa_memset":         "0x10000dde",
+        "wa_printf_va_b":    "0x10000ea6",
+        "wa_init":           "0x100142d8",
+        "wa_main":           "0x1001660c"
+      }
+    },
+    "dsp": {
+      "filename": "mt7996_dsp.bin",
+      "build_date": "20260721002848",
+      "size": 192688,
+      "sha256": "7c4d3854fbac6a09b511a5894dbad84c1a09327d98732ddf078fe62a472d228d"
+    },
+    "rom_patch": {
+      "filename": "mt7996_rom_patch.bin",
+      "size": 37216,
+      "sha256": "12e3b4cbb49bd175f8ef9be82f2bb36af47c441a645cc0be790b1f979fbae400"
+    }
+  }
+}

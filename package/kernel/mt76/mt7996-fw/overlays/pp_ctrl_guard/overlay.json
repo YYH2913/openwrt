@@ -1,0 +1,15 @@
+{
+  "name": "pp_ctrl_guard",
+  "target": "wm",
+  "description": "Clamps UNI_CMD_PP_EN_CTRL FORCE_BITMAP mode with zero puncture bitmap to DISABLE before forwarding to stock wm_pp_set_en_ctrl.",
+  "sources": ["pp_ctrl_guard.c"],
+  "hooks": [
+    {
+      "type": "callsite_hook",
+      "name": "pp_set_en_ctrl",
+      "callsite": "cs_pp_uni_cmd_set_en_ctrl",
+      "expect_target": "wm_pp_set_en_ctrl",
+      "handler": "overlay_pp_set_en_ctrl"
+    }
+  ]
+}

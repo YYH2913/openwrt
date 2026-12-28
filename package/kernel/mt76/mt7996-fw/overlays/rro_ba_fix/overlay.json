@@ -1,0 +1,22 @@
+{
+  "name": "rro_ba_fix",
+  "target": "wm",
+  "description": "Fixes _whRroDeleteBaAll missing WM_HAL_STATUS_PENDING busy-poll and timeout/error handling at primary and secondary callsites.",
+  "sources": ["rro_ba_fix.c"],
+  "hooks": [
+    {
+      "type": "callsite_hook",
+      "name": "rro_del_ba_all_pri",
+      "callsite": "cs_rro_delete_ba_all_pri",
+      "expect_target": "wm_rro_delete_ba_all",
+      "handler": "overlay_rro_delete_ba_all"
+    },
+    {
+      "type": "callsite_hook",
+      "name": "rro_del_ba_all_sec",
+      "callsite": "cs_rro_delete_ba_all_sec",
+      "expect_target": "wm_rro_delete_ba_all",
+      "handler": "overlay_rro_delete_ba_all"
+    }
+  ]
+}

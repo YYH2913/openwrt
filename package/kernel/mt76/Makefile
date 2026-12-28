@@ -26,9 +26,23 @@ PKG_CONFIG_DEPENDS += \
 	CONFIG_PACKAGE_kmod-mt76x2 \
 	CONFIG_PACKAGE_kmod-mt76x2u \
 	CONFIG_PACKAGE_kmod-mt7603 \
-	CONFIG_PACKAGE_CFG80211_TESTMODE
+	CONFIG_PACKAGE_CFG80211_TESTMODE \
+	CONFIG_PACKAGE_kmod-mt7996-firmware \
+	CONFIG_MT7996_FW_BYPASS_ADAPT \
+	CONFIG_MT7996_FW_WM_OVERLAYS \
+	CONFIG_MT7996_FW_WA_OVERLAYS \
+	MT7996_FW_BYPASS_ADAPT \
+	MT7996_FW_WM_OVERLAYS \
+	MT7996_FW_WA_OVERLAYS
+
+MT7996_FW_DIR := $(CURDIR)/mt7996-fw
 
 STAMP_CONFIGURED_DEPENDS := $(STAGING_DIR)/usr/include/mac80211-backport/backport/autoconf.h
+STAMP_BUILT_DEPENDS := \
+	$(wildcard $(MT7996_FW_DIR)/tools/*.py) \
+	$(wildcard $(MT7996_FW_DIR)/profiles/*.json) \
+	$(wildcard $(MT7996_FW_DIR)/include/*.h) \
+	$(wildcard $(MT7996_FW_DIR)/overlays/*/*)
 
 include $(INCLUDE_DIR)/kernel.mk
 include $(INCLUDE_DIR)/package.mk
@@ -356,6 +370,37 @@ define KernelPackage/mt7996-firmware
   DEPENDS+=+kmod-mt7996e +kmod-mt7996-firmware-common
 endef
 
+define KernelPackage/mt7996-firmware/config
+  if PACKAGE_kmod-mt7996-firmware
+	config MT7996_FW_BYPASS_ADAPT
+		bool "Bypass mt7996-fw pipeline and copy raw upstream firmware"
+		default n
+		help
+		  Skip mt7996-fw/tools/mt7996_fw.py and copy upstream mt7996_wm.bin and
+		  mt7996_wa.bin directly. Leave disabled (default) to verify bit-exact
+		  stock parity or apply RV32 C firmware overlays.
+
+	config MT7996_FW_WM_OVERLAYS
+		string "MT7996 WM C overlays (comma-separated)"
+		depends on !MT7996_FW_BYPASS_ADAPT
+		default "bf_muru,rro_ba_fix,pp_ctrl_guard,dpd_restore_fix"
+		help
+		  Comma-separated overlay names under package/kernel/mt76/mt7996-fw/overlays/.
+		  Default production C overlays ("bf_muru,rro_ba_fix,pp_ctrl_guard,dpd_restore_fix")
+		  apply beamforming/MURU fixes, RRO BA delete teardown fixes, preamble
+		  puncturing control guards, and band-edge/PP MemDPD LUT restore fixes.
+		  Empty string ("") builds bit-exact stock parity mt7996_wm.bin.
+
+	config MT7996_FW_WA_OVERLAYS
+		string "MT7996 WA C overlays (comma-separated)"
+		depends on !MT7996_FW_BYPASS_ADAPT
+		default ""
+		help
+		  Comma-separated WA overlay names. Empty string builds bit-exact stock
+		  parity mt7996_wa.bin.
+  endif
+endef
+
 define KernelPackage/mt7996-233-firmware
   $(KernelPackage/mt76-default)
   TITLE:=MediaTek MT7996 firmware (2+3+3 antenna variant)
@@ -523,6 +568,38 @@ ifdef CONFIG_PACKAGE_kmod-mt7925e
   PKG_MAKE_FLAGS += CONFIG_MT7925E=m
 endif
 
+MT7996_FW_OUT_DIR := $(PKG_BUILD_DIR)/mt7996-fw-build
+MT7996_FW_WM_OVERLAYS_DEFAULT := bf_muru,rro_ba_fix,pp_ctrl_guard,dpd_restore_fix
+MT7996_FW_BYPASS_ADAPT ?= $(CONFIG_MT7996_FW_BYPASS_ADAPT)
+ifeq ($(origin CONFIG_MT7996_FW_WM_OVERLAYS),undefined)
+  MT7996_FW_WM_OVERLAYS ?= $(MT7996_FW_WM_OVERLAYS_DEFAULT)
+else
+  MT7996_FW_WM_OVERLAYS ?= $(strip $(subst ",,$(CONFIG_MT7996_FW_WM_OVERLAYS)))
+endif
+MT7996_FW_WA_OVERLAYS ?= $(strip $(subst ",,$(CONFIG_MT7996_FW_WA_OVERLAYS)))
+
+define Build/mt7996-fw
+	mkdir -p $(MT7996_FW_OUT_DIR)
+	python3 -B $(MT7996_FW_DIR)/tools/mt7996_fw.py build \
+		--input $(PKG_BUILD_DIR)/firmware/mt7996/mt7996_wm.bin \
+		--output $(MT7996_FW_OUT_DIR)/mt7996_wm.bin \
+		--profile $(MT7996_FW_DIR)/profiles/mt7996_20260721.json \
+		--target wm \
+		--overlay-root $(MT7996_FW_DIR)/overlays \
+		--include-dir $(MT7996_FW_DIR)/include \
+		--overlays "$(MT7996_FW_WM_OVERLAYS)" \
+		--manifest-out $(MT7996_FW_OUT_DIR)/mt7996_wm.manifest.json
+	python3 -B $(MT7996_FW_DIR)/tools/mt7996_fw.py build \
+		--input $(PKG_BUILD_DIR)/firmware/mt7996/mt7996_wa.bin \
+		--output $(MT7996_FW_OUT_DIR)/mt7996_wa.bin \
+		--profile $(MT7996_FW_DIR)/profiles/mt7996_20260721.json \
+		--target wa \
+		--overlay-root $(MT7996_FW_DIR)/overlays \
+		--include-dir $(MT7996_FW_DIR)/include \
+		--overlays "$(MT7996_FW_WA_OVERLAYS)" \
+		--manifest-out $(MT7996_FW_OUT_DIR)/mt7996_wa.manifest.json
+endef
+
 define Build/Compile
 	+$(KERNEL_MAKE) $(PKG_JOBS) \
 		$(PKG_MAKE_FLAGS) \
@@ -530,6 +607,11 @@ define Build/Compile
 		NOSTDINC_FLAGS="$(NOSTDINC_FLAGS)" \
 		modules
 	$(MAKE) -C $(PKG_BUILD_DIR)/tools
+ifneq ($(MT7996_FW_BYPASS_ADAPT),y)
+ifneq ($(CONFIG_PACKAGE_kmod-mt7996-firmware)$(DEVELOPER),)
+	$(Build/mt7996-fw)
+endif
+endif
 endef
 
 define Build/Install
@@ -721,9 +803,18 @@ define KernelPackage/mt7996-firmware/install
 		$(PKG_BUILD_DIR)/firmware/mt7996/mt7996_eeprom.bin \
 		$(PKG_BUILD_DIR)/firmware/mt7996/mt7996_eeprom_2i5i6i.bin \
 		$(PKG_BUILD_DIR)/firmware/mt7996/mt7996_rom_patch.bin \
+		$(1)/lib/firmware/mediatek/mt7996
+ifneq ($(MT7996_FW_BYPASS_ADAPT),y)
+	cp \
+		$(MT7996_FW_OUT_DIR)/mt7996_wa.bin \
+		$(MT7996_FW_OUT_DIR)/mt7996_wm.bin \
+		$(1)/lib/firmware/mediatek/mt7996
+else
+	cp \
 		$(PKG_BUILD_DIR)/firmware/mt7996/mt7996_wa.bin \
 		$(PKG_BUILD_DIR)/firmware/mt7996/mt7996_wm.bin \
 		$(1)/lib/firmware/mediatek/mt7996
+endif
 endef
 
 define KernelPackage/mt7996-233-firmware/install

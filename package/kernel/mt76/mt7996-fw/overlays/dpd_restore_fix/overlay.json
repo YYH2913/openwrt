@@ -1,0 +1,15 @@
+{
+  "name": "dpd_restore_fix",
+  "target": "wm",
+  "description": "Fixes wm_dpd_lut_restore (0xe00c1718) to select ch_cfg->band_idx in WM_CAL_CTRL_CUR_BAND and re-apply wm_memdpd_lut_map (0xe00bdb50) after 0xe00c2b0c.",
+  "sources": ["dpd_restore_fix.c"],
+  "hooks": [
+    {
+      "type": "callsite_hook",
+      "name": "dpd_lut_restore",
+      "callsite": "cs_band_edge_dpd_restore",
+      "expect_target": "wm_dpd_lut_restore",
+      "handler": "overlay_dpd_lut_restore"
+    }
+  ]
+}
