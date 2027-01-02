@@ -1,0 +1,55 @@
+From: "( ˶'-'˶)" <50975936+allanchen2019@users.noreply.github.com>
+Subject: [PATCH] net: airoha: ppe: initialize UPDMEM SMAC table on all PPE instances
+
+airoha_ppe_init_upd_mem() currently writes REG_UPDMEM_DATA(0) and
+REG_UPDMEM_CTRL(0) only, leaving PPE1 UPDMEM uninitialized on dual-PPE
+EN7581 SoCs.
+
+Live devmem readback on Gemtek XR1710G (EN7581, xr1710g_261227) confirms:
+  PPE0 REG_UPDMEM_CTRL(0) (0x1fb50f70) = 0x80000413
+  PPE1 REG_UPDMEM_CTRL(1) (0x1fb51f70) = 0x80000000
+
+Similar to 9999-48 for REG_PPE_MTU, iterate over all eth->soc->num_ppe
+instances when programming the per-port UPDMEM MAC table so flows
+ingressing PPE1 (e.g. GDM2 10G WAN) have valid SMAC entries.
+
+Signed-off-by: ( ˶'-'˶) <50975936+allanchen2019@users.noreply.github.com>
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1495,18 +1495,21 @@ void airoha_ppe_init_upd_mem(struct airo
+ {
+ 	struct airoha_gdm_port *port = dev->port;
+ 	struct airoha_eth *eth = dev->eth;
+-	u32 val;
++	int i;
+ 
+-	val = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
+-	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
+-	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
+-		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
+-		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
+-
+-	val = (addr[0] << 8) | addr[1];
+-	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
+-	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
+-		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
+-		     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
+-		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
++	for (i = 0; i < eth->soc->num_ppe; i++) {
++		u32 val;
++
++		val = (addr[2] << 24) | (addr[3] << 16) |
++		      (addr[4] << 8) | addr[5];
++		airoha_fe_wr(eth, REG_UPDMEM_DATA(i), val);
++		airoha_fe_wr(eth, REG_UPDMEM_CTRL(i),
++			     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
++			     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
++
++		val = (addr[0] << 8) | addr[1];
++		airoha_fe_wr(eth, REG_UPDMEM_DATA(i), val);
++		airoha_fe_wr(eth, REG_UPDMEM_CTRL(i),
++			     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
++			     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
++			     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
++	}
+ }
