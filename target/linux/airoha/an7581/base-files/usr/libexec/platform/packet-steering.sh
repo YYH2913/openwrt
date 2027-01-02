@@ -24,14 +24,69 @@ for cpu_path in /sys/devices/system/cpu/cpu[0-9]*; do
 	cpu_count=$((cpu_count + 1))
 done
 
-# Keep CPU0 available for the GIC and Ethernet hard IRQs. The mt7996 driver
-# creates several threaded-NAPI workers with the same truncated task name;
-# netifd otherwise groups every worker onto one CPU.
+# On 4-core AN7581 + MT7996 (XR1710G), pinning mt76-tx to CPU2 collides with
+# round-robined napi/phy0-0 TX-done workers on CPU2 (~97-99% saturation under
+# soft-forwarded / non-PPE Wi-Fi loads). Split hard IRQs and threaded NAPI:
+#   CPU0: mt76-tx phy* (plus read-only PCI-MSI mt7996e IRQs)
+#   CPU1: airoha_eth.* IRQs + napi/qdma_eth-*
+#   CPU2: mt76-npu.0 IRQ + napi/phy* round-robin (1..3)
+#   CPU3: mt76-npu.1 IRQ
+# Disable cross-core RPS on Wi-Fi VAPs (0) to avoid NPU IRQ amplification,
+# while steering wired RX queues to CPUs 0,2,3 (mask 0xd, avoiding CPU1 eth).
 [ "$cpu_count" -gt 1 ] || exit 0
+
+write_sysfs() {
+	local path="$1" val="$2"
+	[ -w "$path" ] || return 0
+	echo "$val" > "$path" 2>/dev/null || true
+}
+
+if [ "$cpu_count" -ge 4 ]; then
+	# Keep RFS disabled by default (adds overhead on pure bridge/forwarding)
+	[ -z "$opts" ] && write_sysfs /proc/sys/net/core/rps_sock_flow_entries 0
+
+	# Split Ethernet & MT76-NPU IRQs across CPU1/2/3
+	for irq_dir in /proc/irq/[0-9]*; do
+		[ -d "$irq_dir" ] || continue
+		irq_id="${irq_dir##*/}"
+		irq_name="$(awk -v id="${irq_id}:" '$1 == id {print $NF}' /proc/interrupts 2>/dev/null)"
+		case "$irq_name" in
+			airoha_eth.*) write_sysfs "$irq_dir/smp_affinity_list" 1 ;;
+			mt76-npu.0)   write_sysfs "$irq_dir/smp_affinity_list" 2 ;;
+			mt76-npu.1)   write_sysfs "$irq_dir/smp_affinity_list" 3 ;;
+		esac
+	done
+
+	# Netdev RPS: Wi-Fi VAPs=0, wired interfaces=d (CPUs 0,2,3)
+	for dev_path in /sys/class/net/*; do
+		[ -d "$dev_path/queues" ] || continue
+		dev="${dev_path##*/}"
+		case "$dev" in
+			phy*)
+				for q in "$dev_path"/queues/rx-*; do
+					[ -d "$q" ] || continue
+					write_sysfs "$q/rps_cpus" 0
+					[ -z "$opts" ] && write_sysfs "$q/rps_flow_cnt" 0
+				done
+				;;
+			wan|lan[0-9]*|eth[0-9]*)
+				for q in "$dev_path"/queues/rx-*; do
+					[ -d "$q" ] || continue
+					write_sysfs "$q/rps_cpus" d
+					[ -z "$opts" ] && write_sysfs "$q/rps_flow_cnt" 0
+				done
+				;;
+		esac
+	done
+fi
 
 next_cpu=1
 tx_cpu=1
-[ "$cpu_count" -gt 2 ] && tx_cpu=2
+if [ "$cpu_count" -ge 4 ]; then
+	tx_cpu=0
+elif [ "$cpu_count" -gt 2 ]; then
+	tx_cpu=2
+fi
 
 for comm in /proc/[0-9]*/task/[0-9]*/comm; do
 	[ -r "$comm" ] || continue
@@ -47,6 +102,9 @@ for comm in /proc/[0-9]*/task/[0-9]*/comm; do
 			;;
 		mt76-tx\ phy*)
 			taskset -pc "$tx_cpu" "$tid" >/dev/null 2>&1
+			;;
+		napi/qdma_eth-*)
+			[ "$cpu_count" -ge 4 ] && taskset -pc 1 "$tid" >/dev/null 2>&1
 			;;
 	esac
 done
